@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
-import { Button, Card, Sidebar, produto, Modal } from './ui';
+import { Button, Card, Sidebar, produto, Modal, Marca, DesenhoFluxo } from './ui';
+import { ArrowRight, LockKeyhole, Mail, ShieldCheck, Plus, Layers, UserRoundMinus, Users } from 'lucide-react';
 import Editor from './Editor';
+import { consultarDiscovery } from './useDiscovery';
 import Lista, { Relatorio } from './Lista';
 import { inicio } from './bpmn';
 import { limpar, sairComAviso } from './salvar';
@@ -26,6 +28,17 @@ const linkComErro = [link.searchParams, parametros].some(p => p.has('error') || 
 if (token) {
     sessionStorage.setItem('ali-processos-convite', token);
     history.replaceState(null, '', link.pathname);
+}
+function Abertura({ children }) {
+    return <main className="entrada">
+        <section className="hero">
+            <Marca/>
+            <h1>{produto}</h1>
+            <p>Desenhe, compartilhe e acompanhe os processos da sua equipe em BPMN.</p>
+            <DesenhoFluxo/>
+        </section>
+        <section className="acesso">{children}</section>
+    </main>;
 }
 function Entrada({ recuperar }) {
     const [ocupado, ocupar] = useState(false);
@@ -80,14 +93,26 @@ function Entrada({ recuperar }) {
             ocupar(false);
         }
     }
-    return <main style={{ maxWidth: 600 }}><div className="hero"><h1>{produto}</h1></div>
- <Card titulo={modo}><form onSubmit={enviar} aria-busy={ocupado}>
- <p>O login é compartilhado com outras aplicações do ambiente. A mesma senha vale para todas elas.</p>
- {modo === 'Nova senha' && <label><input type="checkbox" disabled={ocupado} name="outras"/> Encerrar as outras sessões, inclusive nas demais aplicações</label>}
- {modo !== 'Nova senha' && <label>E-mail<input name="email" type="email" autoComplete="email" readOnly={ocupado} required/></label>}
- {['Entrar', 'Cadastro', 'Nova senha'].includes(modo) && <label>Senha<input key={modo} type="password" name="password" autoComplete={modo==='Entrar'?'current-password':'new-password'} readOnly={ocupado} aria-describedby="aviso-entrada" required/></label>}
- <p id="aviso-entrada" role="status">{msg}</p><Button type="submit" disabled={ocupado}>{modo}</Button></form>
- {['Entrar', 'Cadastro', 'Recuperar senha', 'Reenviar confirmação'].filter(m => m !== modo).map(m => <Button key={m} v="link" disabled={ocupado} onClick={() => { set(m); avisar(''); }}>{m}</Button>)}</Card></main>;
+    const descricoes = {
+        'Entrar': 'Acesse seu espaço de trabalho com e-mail e senha.',
+        'Cadastro': 'Use um e-mail que você possa confirmar. Crie uma senha com pelo menos 10 caracteres.',
+        'Recuperar senha': 'Informe seu e-mail para receber um link de recuperação.',
+        'Reenviar confirmação': 'Informe o e-mail usado no cadastro para solicitar outro link.',
+        'Nova senha': 'Escolha uma senha com pelo menos 10 caracteres.'
+    };
+    const trocar = m => <Button key={m} v="link" disabled={ocupado} onClick={() => { set(m); avisar(''); }}>{m}</Button>;
+    return <Abertura><Card titulo={modo} descricao={descricoes[modo]}>
+        <form onSubmit={enviar} aria-busy={ocupado}>
+            {modo !== 'Nova senha' && <label>E-mail<span className="campo-icone"><Mail size={17}/><input name="email" type="email" placeholder="nome@empresa.com" autoComplete="email" readOnly={ocupado} required/></span></label>}
+            {['Entrar', 'Cadastro', 'Nova senha'].includes(modo) && <label>Senha<span className="campo-icone"><LockKeyhole size={17}/><input key={modo} type="password" name="password" autoComplete={modo==='Entrar'?'current-password':'new-password'} readOnly={ocupado} aria-describedby="aviso-entrada" required/></span></label>}
+            {modo === 'Nova senha' && <label className="ciencia"><input type="checkbox" disabled={ocupado} name="outras"/> Encerrar as outras sessões, inclusive nas demais aplicações</label>}
+            <p id="aviso-entrada" role="status">{msg}</p>
+            <Button type="submit" disabled={ocupado}>{modo}<ArrowRight size={17}/></Button>
+        </form>
+        <div className="alternar">{modo==='Entrar'?<>Ainda não tem conta? {trocar('Cadastro')}</>:trocar('Entrar')}</div>
+        <div className="links-acesso">{['Recuperar senha','Reenviar confirmação',...(modo!=='Entrar'?['Cadastro']:[])].filter(m=>m!==modo).map(trocar)}</div>
+        <p className="nota"><ShieldCheck size={18}/>O login é compartilhado com outras aplicações do ambiente. A mesma senha vale para todas elas.</p>
+    </Card></Abertura>;
 }
 const papeis = <><option value="leitor">Leitor</option><option value="editor">Editor</option><option value="admin">Administrador</option></>;
 function Pessoas({ w }) {
@@ -137,8 +162,8 @@ function Pessoas({ w }) {
             avisar('Verifique o acesso e mantenha pelo menos um administrador.');
         }
     }
-    return <main><h1>Participantes</h1><p role="status">{msg}</p>
- <form onSubmit={async (ev) => {
+    return <main className="pessoas"><h1>Participantes</h1><p role="status">{msg}</p>
+ <form className="convidar" onSubmit={async (ev) => {
             ev.preventDefault();
             const { e, p } = Object.fromEntries(new FormData(ev.target));
             await enviarConvite(e,p);
@@ -229,9 +254,9 @@ function EncerrarAcesso({ uid, fechar }) {
         <form onSubmit={confirmar} aria-busy={ocupado}>
             <label>Confirme sua senha<input type="password" autoComplete="current-password" name="senha" readOnly={ocupado} required/></label>
             <p role="alert">{mensagem}</p>
+            <p role="status">{ocupado && 'Encerrando o acesso…'}</p>
             <Button type="submit" v="destructive" disabled={ocupado}>Encerrar acesso</Button>
         </form>
-        <p role="status">{ocupado && 'Encerrando o acesso…'}</p>
     </Modal>;
 }
 function Espaco({ uid }) {
@@ -325,7 +350,7 @@ function Espaco({ uid }) {
     }
     const admin = atual?.papel === 'admin', leitor = atual?.papel === 'leitor';
     const original = p?.import_records;
-    const criarEspaco = <form onSubmit={async ev=>{
+    const criarEspaco = <form className="criar-espaco" onSubmit={async ev=>{
         ev.preventDefault();
         const n=ev.target.elements.nome.value.trim();
         if(!n) return falha('Informe o nome do espaço.');
@@ -333,15 +358,21 @@ function Espaco({ uid }) {
             localStorage.setItem(key,await rpc('novo_espaco',{n}));
             location.assign('/');
         } catch { falha('Não foi possível criar o espaço. Tente novamente.'); }
-    }}><label>Nome do espaço<input required name="nome"/></label><p role="alert">{motivo}</p><Button type="submit">Criar espaço</Button></form>;
-    const menu = <label>Espaço atual<select value={w} onChange={ev => { localStorage.setItem(key, ev.target.value); location.reload(); }}>{todos.map(m => <option key={m.workspace_id} value={m.workspace_id}>{m.workspaces.nome}</option>)}</select></label>;
+    }}><label>Nome do espaço<input required name="nome" placeholder="Ex. Operações"/></label><p role="alert">{motivo}</p><Button type="submit">Criar espaço<ArrowRight size={16}/></Button></form>;
+    const menu = <div className="seletor-espaco"><Layers size={19}/><label>Espaço atual<select title={atual?.workspaces.nome} value={w} onChange={ev => { localStorage.setItem(key, ev.target.value); location.reload(); }}>{todos.map(m => <option key={m.workspace_id} value={m.workspace_id}>{m.workspaces.nome}</option>)}</select></label>
+        <span className="papel"><Users size={15}/>{admin?'Administrador':leitor?'Leitor':'Editor'}</span>
+        {path==='/' && <details className="novo-espaco"><summary><Plus size={16}/>Novo espaço</summary>{criarEspaco}</details>}</div>;
+    const contaAtual = <footer className="rodape-conta"><Button v="ghost" onClick={() => {falha('');excluir(true)}}><UserRoundMinus size={16}/>Encerrar meu acesso</Button>
+        {conta && <EncerrarAcesso uid={uid} fechar={() => excluir(false)}/>}</footer>;
     return <><Sidebar editor={!!id} admin={admin} sair={sair}/>
  {msg ? <main role="status">{msg}{!msg.startsWith('Carregando') && <><button onClick={() => location.reload()}>Tentar novamente</button><a href="/" onClick={()=>sessionStorage.removeItem('ali-processos-convite')}>Voltar à lista</a></>}</main> :
-            path === '/' ? <Lista lista={lista} leitor={leitor || !w} espacos={<>{w ? <>{menu}<details><summary>Novo espaço</summary>{criarEspaco}</details></> : criarEspaco}<Button v="link" onClick={() => {falha('');excluir(true)}}>Encerrar meu acesso</Button>
- {conta && <EncerrarAcesso uid={uid} fechar={() => excluir(false)}/>}</>} acao={acao} mais={mais ? () => pagina(w, lista.length) : null}/> :
-                    path === '/pessoas' ? admin ? <div>{menu}<Pessoas w={w}/></div> : <main>É necessário ser Administrador. <a href="/">Voltar</a></main> :
+            path === '/' ? w ? <Lista lista={lista} leitor={leitor} espacos={menu} rodape={contaAtual} acao={acao} mais={mais ? () => pagina(w, lista.length) : null}/> :
+                <main className="primeiro-espaco"><section><DesenhoFluxo/><h1>Crie seu primeiro espaço</h1>
+                    <p>Escolha um nome para reunir os processos da sua equipe. Você poderá desenhar, importar arquivos e convidar pessoas.</p>{criarEspaco}
+                </section>{contaAtual}</main> :
+                    path === '/pessoas' ? admin ? <div className="pagina-pessoas">{menu}<Pessoas w={w}/></div> : <main>É necessário ser Administrador. <a href="/">Voltar</a></main> :
                         p ? <div className="editor"><details><summary>{atual.workspaces.nome} · Detalhes</summary>{original && <><Relatorio r={original.relatorio}/><Original registro={original}/></>}</details>
- <Editor processo={p} usuario={uid} reentrar={async () => {
+ <Editor processo={p} usuario={uid} consultar={()=>consultarDiscovery(db,p.id)} reentrar={async () => {
      // Preservar a fila desta conta até a recuperação. A saída voluntária limpa a fila.
      const {error} = await db.auth.signOut({scope:'local'});
      if (error) throw error;
@@ -362,7 +393,7 @@ function Acesso({uid}) {
     },[uid]);
     if(estado==='ativo') return <Espaco uid={uid}/>;
     if(estado==='verificando') return <main role="status">Verificando acesso…</main>;
-    return <main style={{maxWidth:600}}><Card titulo="Ativar acesso">
+    return <Abertura><Card titulo="Ativar acesso" descricao="Informe o nome que sua equipe verá nos processos.">
         {estado==='erro'? <p role="alert">Não foi possível verificar o acesso. <a href={location.pathname}>Tentar novamente</a></p>:
         <form onSubmit={async ev=>{
             ev.preventDefault();
@@ -372,11 +403,11 @@ function Acesso({uid}) {
             catch {falha('Confira se confirmou o e-mail e tente novamente.');}
         }}>
         <label>Seu nome<input required name="nome" autoComplete="name"/></label>
-        <label><input type="checkbox" required/> Estou ciente de que o login é compartilhado com outras aplicações do ambiente.</label>
+        <label className="ciencia"><input type="checkbox" required/> Estou ciente de que o login é compartilhado com outras aplicações do ambiente.</label>
         <Button type="submit">Ativar meu acesso</Button></form>}
         <p role="alert">{erro}</p>
         <Button v="link" onClick={async()=>{if((await db.auth.signOut({scope:'local'})).error) falha('Falha ao sair. Tente novamente.');}}>Desistir e sair</Button>
-    </Card></main>;
+    </Card></Abertura>;
 }
 export default function Nuvem() {
     const [user, set] = useState(), [contaEmRecuperacao, recuperar] = useState(null);

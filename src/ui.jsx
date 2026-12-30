@@ -1,28 +1,58 @@
-import { Component, useRef, useState } from 'react';
-import { PanelLeft, Workflow, Users, LogOut } from 'lucide-react';
+import { Component, useEffect, useRef, useState } from 'react';
+import { PanelLeft, Workflow, Users, LogOut, ChevronDown, Ellipsis, Download, X } from 'lucide-react';
 import { Dialog, DropdownMenu as Menu } from 'radix-ui';
 export const produto = document.title;
+export function Marca() {
+    return <svg aria-hidden="true" className="marca" viewBox="0 0 40 40" fill="none" strokeWidth="3.5" stroke="currentColor">
+        <path d="M7 10h10a6 6 0 0 1 6 6v8a6 6 0 0 0 6 6h4M7 30h2a6 6 0 0 0 6-6v-8a6 6 0 0 1 6-6h12"/>
+        <circle cx="7" cy="10" r="5" fill="currentColor"/><rect x="28" y="25" width="10" height="10" rx="3" fill="currentColor"/>
+        <path className="ramo" d="M7 30h2a6 6 0 0 0 6-6v-8a6 6 0 0 1 6-6h12"/><circle className="ramo" cx="7" cy="30" r="5"/><circle className="ramo" cx="33" cy="10" r="5"/>
+    </svg>;
+}
+
+export function DesenhoFluxo() {
+    return <svg className="desenho-fluxo" aria-hidden="true" viewBox="0 0 544 234" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round">
+        <path d="M-4 120h85m80 0h61m72 0h22q16 0 16-16V60q0-16 16-16h27m0 152h-27q-16 0-16-16v-44q0-16-16-16M455 44h22q16 0 16 16v44q0 16 16 16h39M455 196h22q16 0 16-16v-44q0-16 16-16"/>
+        <path d="m71 115 8 5-8 5m139-10 8 5-8 5m153-86 8 5-8 5m0 142 8 5-8 5"/>
+        <circle cx="25" cy="120" r="16" className="solido"/>
+        <g className="tarefa"><rect x="81" y="92" width="80" height="56" rx="11"/><rect x="375" y="16" width="80" height="56" rx="11"/><rect x="375" y="168" width="80" height="56" rx="11"/></g>
+        <g strokeWidth="4"><path d="M102 115h38m-38 11h24M396 39h38m-38 11h24M396 191h38m-38 11h24"/></g>
+        <path className="decisao" d="m258 84 36 36-36 36-36-36z"/><path d="m250 112 16 16m0-16-16 16"/>
+        <circle cx="524" cy="120" r="16" strokeWidth="5" className="fim"/>
+    </svg>;
+}
 export function Button({ v = 'default', size = 'default', ...props }) {
     return <button type="button" className={'btn ' + v + ' ' + size + '-size'} {...props}/>;
 }
 export function Badge({ v = 'default', children }) { return <span className={'badge ' + v}>{children}</span>; }
-export function Card({ titulo, descricao, children, rodape }) { return <section className="card"><header><h2>{titulo}</h2><p>{descricao}</p></header><div>{children}</div>{rodape && <footer>{rodape}</footer>}</section>; }
+export function Card({ titulo, descricao, children, rodape }) { return <section className="card"><header><h2>{titulo}</h2>{descricao && <p>{descricao}</p>}</header>{children && <div>{children}</div>}{rodape && <footer>{rodape}</footer>}</section>; }
 export function Modal({ titulo, children, fechar, origem }) { return <Dialog.Root open onOpenChange={fechar}><Dialog.Portal><Dialog.Overlay className="sombra"/><Dialog.Content onCloseAutoFocus={evento=>{
     if (origem?.isConnected) {
         evento.preventDefault();
         origem.focus();
     }
-}} aria-describedby={undefined} className="modal"><Dialog.Title>{titulo}</Dialog.Title>{children}<Dialog.Close>Fechar</Dialog.Close></Dialog.Content></Dialog.Portal></Dialog.Root>; }
+}} aria-describedby={undefined} className="modal"><Dialog.Title>{titulo}</Dialog.Title>{children}<Dialog.Close><X size={16} aria-hidden="true"/>Fechar</Dialog.Close></Dialog.Content></Dialog.Portal></Dialog.Root>; }
 export function Opcoes({ titulo, itens }) {
     const origem = useRef(null);
-    return <Menu.Root modal={false}><Menu.Trigger ref={origem}>{titulo}</Menu.Trigger><Menu.Portal><Menu.Content className="menu">{Object.entries(itens).map(([s, f]) => <Menu.Item key={s} onSelect={()=>f(origem.current)}>{s}</Menu.Item>)}</Menu.Content></Menu.Portal></Menu.Root>; }
+    const exportar = titulo === 'Exportar';
+    return <Menu.Root modal={false}><Menu.Trigger ref={origem} aria-label={titulo} className={exportar?'exportar default':''}>
+        {titulo==='Ações'?<Ellipsis size={20} aria-hidden="true"/>:exportar?<><Download size={16}/><span>{titulo}</span><ChevronDown size={14}/></>:titulo}
+    </Menu.Trigger><Menu.Portal><Menu.Content sideOffset={5} align="end" className="menu">{Object.entries(itens).map(([s, f]) => <Menu.Item key={s} onSelect={()=>f(origem.current)}>{s}</Menu.Item>)}</Menu.Content></Menu.Portal></Menu.Root>; }
 export function Sidebar({ editor, admin, sair }) {
     const [aberto, set] = useState(!editor && innerWidth >= 1024);
+    useEffect(() => {
+        const compacto = matchMedia('(max-width:1023px)');
+        const adaptar = () => set(!compacto.matches && !editor);
+        compacto.addEventListener('change', adaptar);
+        return () => compacto.removeEventListener('change', adaptar);
+    }, [editor]);
     const item = (texto, Icon, fn, ativo = false) => <button aria-label={texto} aria-current={ativo ? 'page' : undefined} onClick={fn}><Icon size={16}/><span>{texto}</span></button>;
-    return <nav className={aberto ? 'aberto' : ''}>{item(aberto ? 'Recolher' : 'Expandir', PanelLeft, () => set(!aberto))}
+    return <nav aria-label="Principal" className={aberto ? 'aberto' : ''}>
+ <div className="identidade"><Marca/><span>{produto}</span></div>
+ {item(aberto ? 'Recolher' : 'Expandir', PanelLeft, () => set(!aberto))}
  {item('Processos', Workflow, () => location.assign('/'), location.pathname != '/pessoas')}
  {admin && item('Participantes', Users, () => location.assign('/pessoas'), location.pathname === '/pessoas')}
- {sair && item('Sair', LogOut, sair)}</nav>;
+ {sair && <div className="saida">{item('Sair', LogOut, sair)}</div>}</nav>;
 }
 export class Limite extends Component {
     state = { erro: false };
