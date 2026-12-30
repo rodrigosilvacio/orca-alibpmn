@@ -22,6 +22,7 @@ const link = new URL(location.href);
 const parametros = new URLSearchParams(link.hash.slice(1));
 const token = parametros.get('convite');
 const retornoDeSenha = parametros.get('type') === 'recovery' && parametros.has('access_token') && !token;
+const linkComErro = [link.searchParams, parametros].some(p => p.has('error') || p.has('error_code'));
 if (token) {
     sessionStorage.setItem('ali-processos-convite', token);
     history.replaceState(null, '', link.pathname);
@@ -29,11 +30,8 @@ if (token) {
 function Entrada({ recuperar }) {
     const [ocupado, ocupar] = useState(false);
     const [modo, set] = useState(recuperar ? 'Nova senha' : 'Entrar');
-    const [msg, avisar] = useState(() => {
-        const falha = (retornoDeSenha && !recuperar) || [link.searchParams, parametros]
-            .some(params => params.has('error') || params.has('error_code'));
-        return falha ? 'Link inválido ou vencido. Escolha Recuperar senha ou Reenviar confirmação para pedir outro.' : '';
-    });
+    const [msg, avisar] = useState((retornoDeSenha && !recuperar) || linkComErro
+        ? 'Link inválido ou vencido. Escolha Recuperar senha ou Reenviar confirmação para pedir outro.' : '');
     async function enviar(ev) {
         ev.preventDefault();
         if (ocupado) return;
@@ -190,6 +188,52 @@ function Original({registro}) {
     return <><Button v="outline" disabled={ocupado} onClick={baixar}>Baixar original</Button>
         <p role="status">{mensagem}</p></>;
 }
+function EncerrarAcesso({ uid, fechar }) {
+    const [ocupado, ocupar] = useState(false);
+    const [mensagem, avisar] = useState('');
+    async function confirmar(ev) {
+        ev.preventDefault();
+        if (ocupado) return;
+        const campo = ev.currentTarget.elements.senha;
+        const password = campo.value;
+        campo.value = '';
+        ocupar(true);
+        avisar('');
+        try {
+            const { data, error } = await db.functions.invoke('ali-processos-encerrar-acesso', { body: { password } });
+            if (error?.context?.status === 400)
+                return avisar('Encerramento recusado. Confira a senha e tente novamente.');
+            if (data?.bloqueado) return avisar('Promova outro administrador antes de sair.');
+            if (error || !(data?.encerrado || data?.limpezaPendente))
+                return avisar('Não foi possível confirmar o encerramento. Atualize a página e confira seu acesso.');
+            if (data.limpezaPendente)
+                alert('Acesso encerrado. Solicite ao administrador a limpeza dos arquivos restantes.');
+            try {
+                localStorage.removeItem('ali-processos-espaco:' + uid);
+                localStorage.removeItem('ali-processos-guia:' + uid);
+                await limpar(uid + ':');
+            } catch {
+                alert('Limpe os dados deste site para apagar as edições locais.');
+            }
+            const saida = await db.auth.signOut({ scope: 'local' });
+            if (saida.error) alert('Acesso encerrado. Limpe os dados deste site para sair neste navegador.');
+            location.assign('/');
+        } catch {
+            avisar('Não foi possível confirmar o encerramento. Atualize a página e confira seu acesso.');
+        } finally {
+            ocupar(false);
+        }
+    }
+    return <Modal titulo="Encerrar meu acesso" fechar={fechar}>
+        <p>Seu e-mail e senha permanecem no login compartilhado. Para excluir o login completo, solicite a exclusão ao administrador do ambiente. As edições locais serão apagadas. Esta ação é definitiva. Espaços onde você é a única pessoa e seus processos serão excluídos. Promova outro administrador nos espaços compartilhados antes de continuar.</p>
+        <form onSubmit={confirmar} aria-busy={ocupado}>
+            <label>Confirme sua senha<input type="password" autoComplete="current-password" name="senha" readOnly={ocupado} required/></label>
+            <p role="alert">{mensagem}</p>
+            <Button type="submit" v="destructive" disabled={ocupado}>Encerrar acesso</Button>
+        </form>
+        <p role="status">{ocupado && 'Encerrando o acesso…'}</p>
+    </Modal>;
+}
 function Espaco({ uid }) {
     const [todos, set] = useState([]), [atual, trocar] = useState(), [lista, dados] = useState([]), [mais, paginar] = useState(false), [p, processo] = useState(), [msg, avisar] = useState('Carregando…');
     const [conta, excluir] = useState(false), [motivo, falha] = useState('');
@@ -294,22 +338,7 @@ function Espaco({ uid }) {
     return <><Sidebar editor={!!id} admin={admin} sair={sair}/>
  {msg ? <main role="status">{msg}{!msg.startsWith('Carregando') && <><button onClick={() => location.reload()}>Tentar novamente</button><a href="/" onClick={()=>sessionStorage.removeItem('ali-processos-convite')}>Voltar à lista</a></>}</main> :
             path === '/' ? <Lista lista={lista} leitor={leitor || !w} espacos={<>{w ? <>{menu}<details><summary>Novo espaço</summary>{criarEspaco}</details></> : criarEspaco}<Button v="link" onClick={() => {falha('');excluir(true)}}>Encerrar meu acesso</Button>
- {conta && <Modal titulo="Encerrar meu acesso" fechar={() => excluir(false)}>
- <p>Seu e-mail e senha permanecem no login compartilhado. Para excluir o login completo, solicite a exclusão ao administrador do ambiente. As edições locais serão apagadas. Esta ação é definitiva. Espaços onde você é a única pessoa e seus processos serão excluídos. Promova outro administrador nos espaços compartilhados antes de continuar.</p>
- <form onSubmit={async (ev) => {
-                                ev.preventDefault();
-                                const password = new FormData(ev.target).get('senha');
-                                const r = await db.functions.invoke('ali-processos-encerrar-acesso', { body: { password } });
-                                if (r.error)
-                                    return falha('Encerramento recusado. Confira a senha e tente novamente.');
-                                if(r.data.bloqueado) return falha('Promova outro administrador antes de sair.');
-                                localStorage.removeItem(key);
-                                localStorage.removeItem('ali-processos-guia:'+uid);
-                                if(r.data.limpezaPendente) alert('Acesso encerrado. Solicite ao administrador a limpeza dos arquivos restantes.');
-                                await limpar(uid + ':').catch(() => alert('Limpe os dados deste site para apagar as edições locais.'));
-                                await db.auth.signOut({ scope: 'local' });
-                                location.assign('/');
-                            }}><label>Confirme sua senha<input type="password" name="senha" required/></label><p role="alert">{motivo}</p><Button type="submit" v="destructive">Encerrar acesso</Button></form></Modal>}</>} acao={acao} mais={mais ? () => pagina(w, lista.length) : null}/> :
+ {conta && <EncerrarAcesso uid={uid} fechar={() => excluir(false)}/>}</>} acao={acao} mais={mais ? () => pagina(w, lista.length) : null}/> :
                     path === '/pessoas' ? admin ? <div>{menu}<Pessoas w={w}/></div> : <main>É necessário ser Administrador. <a href="/">Voltar</a></main> :
                         p ? <div className="editor"><details><summary>{atual.workspaces.nome} · Detalhes</summary>{original && <><Relatorio r={original.relatorio}/><Original registro={original}/></>}</details>
  <Editor processo={p} usuario={uid} reentrar={async () => {
@@ -357,10 +386,13 @@ export default function Nuvem() {
         // Inscreva a tela na mesma execução que inicia a leitura do link pelo Supabase.
         db ??= createClient(url, chavePublicavel, { db:{schema:'ali_processos'}, auth:{storageKey:'ali-processos-auth'} });
         const { data } = db.auth.onAuthStateChange((evt, s) => {
-            // Após validar e remover o fragmento, o SDK pode anunciar a sessão antes da recuperação.
-            if (evt === 'INITIAL_SESSION' && s && retornoDeSenha && !location.hash) return;
-            if (evt === 'INITIAL_SESSION' && retornoDeSenha && location.hash)
+            if (evt === 'INITIAL_SESSION' && (retornoDeSenha || linkComErro)) {
+                // O SDK limpa o fragmento ao validar o link e mantém a sessão anterior em caso de erro.
+                if (!linkComErro && s && !location.hash) return;
                 history.replaceState(null, '', link.pathname);
+                set(null);
+                return;
+            }
             if (evt === 'PASSWORD_RECOVERY' && retornoDeSenha && s?.access_token === parametros.get('access_token'))
                 recuperar(s.user.id);
             if (!s) recuperar(null);
