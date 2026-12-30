@@ -7,7 +7,8 @@ import { inicio } from './bpmn';
 import { limpar, sairComAviso } from './salvar';
 const url = import.meta.env.VITE_SUPABASE_URL;
 const chavePublicavel = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-const db = url && chavePublicavel && createClient(url, chavePublicavel, { db:{schema:'ali_processos'}, auth:{storageKey:'ali-processos-auth'} });
+const configurado = Boolean(url && chavePublicavel);
+let db;
 const rpc = async (fn, args) => {
     const { error, data, status } = await db.rpc(fn, args);
     if (fn === 'save_process' && status === 401)
@@ -18,7 +19,9 @@ const rpc = async (fn, args) => {
 };
 const ir = id => location.assign('/processo/' + id);
 const link = new URL(location.href);
-const token = new URLSearchParams(link.hash.slice(1)).get('convite');
+const parametros = new URLSearchParams(link.hash.slice(1));
+const token = parametros.get('convite');
+const retornoDeSenha = parametros.get('type') === 'recovery' && parametros.has('access_token') && !token;
 if (token) {
     sessionStorage.setItem('ali-processos-convite', token);
     history.replaceState(null, '', link.pathname);
@@ -27,7 +30,7 @@ function Entrada({ recuperar }) {
     const [ocupado, ocupar] = useState(false);
     const [modo, set] = useState(recuperar ? 'Nova senha' : 'Entrar');
     const [msg, avisar] = useState(() => {
-        const falha = [link.searchParams, new URLSearchParams(link.hash.slice(1))]
+        const falha = (retornoDeSenha && !recuperar) || [link.searchParams, parametros]
             .some(params => params.has('error') || params.has('error_code'));
         return falha ? 'Link inválido ou vencido. Escolha Recuperar senha ou Reenviar confirmação para pedir outro.' : '';
     });
@@ -347,20 +350,28 @@ function Acesso({uid}) {
     </Card></main>;
 }
 export default function Nuvem() {
-    const [user, set] = useState(), [reset, rec] = useState(false);
+    const [user, set] = useState(), [contaEmRecuperacao, recuperar] = useState(null);
     useEffect(() => {
-        if (!db)
+        if (!configurado)
             return;
+        // Inscreva a tela na mesma execução que inicia a leitura do link pelo Supabase.
+        db ??= createClient(url, chavePublicavel, { db:{schema:'ali_processos'}, auth:{storageKey:'ali-processos-auth'} });
         const { data } = db.auth.onAuthStateChange((evt, s) => {
-            if (evt === 'PASSWORD_RECOVERY') rec(true);
-            if (!s) rec(false);
+            // Após validar e remover o fragmento, o SDK pode anunciar a sessão antes da recuperação.
+            if (evt === 'INITIAL_SESSION' && s && retornoDeSenha && !location.hash) return;
+            if (evt === 'INITIAL_SESSION' && retornoDeSenha && location.hash)
+                history.replaceState(null, '', link.pathname);
+            if (evt === 'PASSWORD_RECOVERY' && retornoDeSenha && s?.access_token === parametros.get('access_token'))
+                recuperar(s.user.id);
+            if (!s) recuperar(null);
             set(s?.user?.id || null);
         });
         return () => data.subscription.unsubscribe();
     }, []);
-    if (!db)
+    if (!configurado)
         return <main><h1>{produto}</h1><p>O acesso ainda não está disponível. Peça ao administrador para concluir a configuração.</p></main>;
     if (user === undefined)
         return <main>Carregando…</main>;
+    const reset = user !== null && user === contaEmRecuperacao;
     return user && !reset ? <Acesso key={user} uid={user}/> : <Entrada key={String(reset)} recuperar={reset}/>;
 }
