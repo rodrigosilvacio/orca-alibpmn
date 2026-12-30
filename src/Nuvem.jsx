@@ -1,0 +1,366 @@
+import { useEffect, useState } from 'react';
+import { createClient } from '@supabase/supabase-js';
+import { Button, Card, Sidebar, produto, Modal } from './ui';
+import Editor from './Editor';
+import Lista, { Relatorio } from './Lista';
+import { inicio } from './bpmn';
+import { limpar, sairComAviso } from './salvar';
+const url = import.meta.env.VITE_SUPABASE_URL;
+const chavePublicavel = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const db = url && chavePublicavel && createClient(url, chavePublicavel, { db:{schema:'ali_processos'}, auth:{storageKey:'ali-processos-auth'} });
+const rpc = async (fn, args) => {
+    const { error, data, status } = await db.rpc(fn, args);
+    if (fn === 'save_process' && status === 401)
+        throw new Error('Sessão vencida. Entre novamente com a mesma conta para recuperar a edição.');
+    if (error)
+        throw Error(error.message);
+    return data;
+};
+const ir = id => location.assign('/processo/' + id);
+const link = new URL(location.href);
+const token = new URLSearchParams(link.hash.slice(1)).get('convite');
+if (token) {
+    sessionStorage.setItem('ali-processos-convite', token);
+    history.replaceState(null, '', link.pathname);
+}
+function Entrada({ recuperar }) {
+    const [ocupado, ocupar] = useState(false);
+    const [modo, set] = useState(recuperar ? 'Nova senha' : 'Entrar');
+    const [msg, avisar] = useState(() => {
+        const falha = [link.searchParams, new URLSearchParams(link.hash.slice(1))]
+            .some(params => params.has('error') || params.has('error_code'));
+        return falha ? 'Link inválido ou vencido. Escolha Recuperar senha ou Reenviar confirmação para pedir outro.' : '';
+    });
+    async function enviar(ev) {
+        ev.preventDefault();
+        if (ocupado) return;
+        const form = ev.currentTarget;
+        const { email, password, outras } = Object.fromEntries(new FormData(form));
+        if (password && password.length < 10 && modo !== 'Entrar')
+            return avisar('Use pelo menos 10 caracteres.');
+        ocupar(true);
+        avisar('Aguarde…');
+        const retorno = location.origin + location.pathname;
+        try {
+            let r;
+            if (modo === 'Cadastro')
+                r = await db.auth.signUp({ email, password, options: { emailRedirectTo: retorno } });
+            else if (modo === 'Recuperar senha')
+                r = await db.auth.resetPasswordForEmail(email, { redirectTo: retorno });
+            else if (modo === 'Reenviar confirmação')
+                r = await db.auth.resend({ type: 'signup', email, options:{emailRedirectTo:retorno} });
+            else if (modo === 'Nova senha') {
+                r = await db.auth.updateUser({ password });
+                if (!r.error) {
+                    if (outras && (await db.auth.signOut({ scope: 'others' })).error) return avisar('Senha alterada. Não foi possível encerrar as outras sessões. Entre novamente.');
+                    return location.assign('/');
+                }
+            }
+            else
+                r = await db.auth.signInWithPassword({ email, password });
+            if (modo === 'Entrar' && r.error?.status === 429)
+                return avisar('Muitas tentativas. Aguarde ou recupere a senha.');
+            if (r.error && (!r.error.status || r.error.status>=500))
+                return avisar('Serviço indisponível. Tente novamente mais tarde.');
+            if (modo === 'Entrar')
+                avisar(r.error ? 'E-mail e senha não conferem. Tente novamente.' : 'Abrindo…');
+            else if (modo === 'Nova senha')
+                avisar('Link inválido ou vencido. Peça outro.');
+            else {
+                if (form.elements.password) form.elements.password.value = '';
+                avisar(modo === 'Recuperar senha'
+                    ? 'Se houver uma conta para este e-mail, você receberá um link para redefinir a senha.'
+                    : 'Confira seu e-mail para continuar. Se já tiver conta, entre ou recupere a senha.');
+            }
+        }
+        catch {
+            avisar('Falha de conexão. Tente novamente.');
+        } finally {
+            ocupar(false);
+        }
+    }
+    return <main style={{ maxWidth: 600 }}><div className="hero"><h1>{produto}</h1></div>
+ <Card titulo={modo}><form onSubmit={enviar} aria-busy={ocupado}>
+ <p>O login é compartilhado com outras aplicações do ambiente. A mesma senha vale para todas elas.</p>
+ {modo === 'Nova senha' && <label><input type="checkbox" disabled={ocupado} name="outras"/> Encerrar as outras sessões, inclusive nas demais aplicações</label>}
+ {modo !== 'Nova senha' && <label>E-mail<input name="email" type="email" autoComplete="email" readOnly={ocupado} required/></label>}
+ {['Entrar', 'Cadastro', 'Nova senha'].includes(modo) && <label>Senha<input key={modo} type="password" name="password" autoComplete={modo==='Entrar'?'current-password':'new-password'} readOnly={ocupado} aria-describedby="aviso-entrada" required/></label>}
+ <p id="aviso-entrada" role="status">{msg}</p><Button type="submit" disabled={ocupado}>{modo}</Button></form>
+ {['Entrar', 'Cadastro', 'Recuperar senha', 'Reenviar confirmação'].filter(m => m !== modo).map(m => <Button key={m} v="link" disabled={ocupado} onClick={() => { set(m); avisar(''); }}>{m}</Button>)}</Card></main>;
+}
+const papeis = <><option value="leitor">Leitor</option><option value="editor">Editor</option><option value="admin">Administrador</option></>;
+function Pessoas({ w }) {
+    const [enviando, ocupar] = useState(false);
+    const pendentes = () => db.from('invitations').select('id,email,papel')
+        .eq('workspace_id', w).is('cancelado_em', null).is('aceito_em', null);
+    async function enviarConvite(e,p) {
+        if (enviando) return;
+        ocupar(true);
+        avisar('Enviando convite…');
+        let resultado = 'Não foi possível confirmar o envio. Confira os convites pendentes e tente novamente.';
+        try {
+            const {data,error} = await db.functions.invoke('ali-processos-convidar',{body:{w,e,p}});
+            if (!error && data?.enviado) resultado = 'Convite enviado. O link vale por sete dias.';
+            else if (!error && data?.aviso) resultado = data.aviso;
+        } catch {
+            resultado = 'Falha de conexão. Confira os convites pendentes e tente novamente.';
+        }
+        try {
+            const resposta = await pendentes();
+            if (resposta.error) throw resposta.error;
+            conv(resposta.data);
+            avisar(resultado);
+        } catch {
+            conv([]);
+            avisar(resultado+' Atualize a página para consultar os convites pendentes.');
+        } finally {
+            ocupar(false);
+        }
+    }
+    const [lista, set] = useState([]), [convites, conv] = useState([]), [msg, avisar] = useState('Carregando…');
+    useEffect(() => {
+        Promise.all([db.from('memberships').select('*,profiles(nome)').eq('workspace_id', w), pendentes()]).then(([a, b]) => {
+            if (a.error || b.error)
+                return avisar('Falha ao consultar. Atualize a página.');
+            set(a.data);
+            conv(b.data);
+            avisar('');
+        });
+    }, [w]);
+    async function mudar(fn, args) {
+        try {
+            await rpc(fn, args);
+            location.reload();
+        }
+        catch {
+            avisar('Verifique o acesso e mantenha pelo menos um administrador.');
+        }
+    }
+    return <main><h1>Participantes</h1><p role="status">{msg}</p>
+ <form onSubmit={async (ev) => {
+            ev.preventDefault();
+            const { e, p } = Object.fromEntries(new FormData(ev.target));
+            await enviarConvite(e,p);
+        }}><label>E-mail<input name="e" type="email" required/></label><label>Papel<select name="p">{papeis}</select></label><Button type="submit" disabled={enviando}>Convidar</Button></form>
+ {lista.map(({ user_id: u, profiles, papel }) => <Card key={u} titulo={profiles?.nome}><label>Papel<select value={papel} onChange={ev => mudar('participante', { w, u, novo: ev.target.value })}>{papeis}</select></label><button onClick={() => confirm('Remover participante?') && mudar('participante', { w, u, novo: null })}>Remover</button></Card>)}
+ {convites.length>0 && <section><h2>Convites pendentes</h2>
+ <p>Reenviar invalida o link anterior e mantém o papel escolhido.</p>
+ {convites.map(c => <div className="bar" key={c.id}>
+ <span>{c.email} · {c.papel==='admin'?'Administrador':c.papel==='editor'?'Editor':'Leitor'}</span>
+ <Button v="outline" disabled={enviando} aria-label={'Reenviar convite para '+c.email}
+ onClick={() => enviarConvite(c.email,c.papel)}>Reenviar convite</Button>
+ <Button v="link" disabled={enviando} aria-label={'Cancelar convite para '+c.email}
+ onClick={() => confirm('Cancelar o convite para '+c.email+'?') && mudar('cancelar', { i: c.id })}>Cancelar convite</Button>
+ </div>)}</section>}</main>;
+}
+function Original({registro}) {
+    const [ocupado, ocupar] = useState(false);
+    const [mensagem, informar] = useState('');
+    async function baixar() {
+        ocupar(true);
+        informar('Verificando o arquivo original…');
+        try {
+            const {data,error} = await db.storage.from('ali-processos-originais')
+                .createSignedUrl(registro.arquivo_path, 60, {download:true});
+            if (error) throw error;
+            const resposta = await fetch(data.signedUrl, {cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'});
+            if (!resposta.ok) throw Error();
+            const bytes = await resposta.arrayBuffer();
+            const resumo = await crypto.subtle.digest('SHA-256', bytes);
+            const hash = Array.from(new Uint8Array(resumo), n=>n.toString(16).padStart(2,'0')).join('');
+            if (hash !== registro.sha256) {
+                informar('O arquivo recebido difere do original. Download interrompido. Tente novamente ou avise o administrador.');
+                return;
+            }
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([bytes], {type:'application/octet-stream'}));
+            link.download = 'original.bpmn';
+            link.click();
+            setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+            informar('Arquivo verificado. Download iniciado.');
+        } catch {
+            informar('Não foi possível baixar o original. Confira a conexão e tente novamente.');
+        } finally {
+            ocupar(false);
+        }
+    }
+    return <><Button v="outline" disabled={ocupado} onClick={baixar}>Baixar original</Button>
+        <p role="status">{mensagem}</p></>;
+}
+function Espaco({ uid }) {
+    const [todos, set] = useState([]), [atual, trocar] = useState(), [lista, dados] = useState([]), [mais, paginar] = useState(false), [p, processo] = useState(), [msg, avisar] = useState('Carregando…');
+    const [conta, excluir] = useState(false), [motivo, falha] = useState('');
+    const key = 'ali-processos-espaco:' + uid, w = atual?.workspace_id;
+    const path = location.pathname, id = path.match(/^\/processo\/([a-f0-9-]+)$/)?.[1];
+    async function pagina(workspace, offset) {
+        const { data, error } = await db.from('processes').select('id,nome,revision,origem,alterado_em,profiles!processes_criado_por_fkey(nome)').eq('workspace_id', workspace).order('alterado_em', { ascending: false }).order('id').range(offset, offset + 50);
+        if (error)
+            throw error;
+        dados(old => [...old.slice(0, offset), ...data.slice(0,50).map(x => ({ ...x, autor: x.profiles?.nome }))]);
+        paginar(data.length > 50);
+    }
+    async function carregar() {
+        try {
+            let ultimo = localStorage.getItem(key);
+            const convite = sessionStorage.getItem('ali-processos-convite');
+            if (convite) {
+                try {
+                    ultimo = await rpc('aceitar', { token: convite });
+                    sessionStorage.removeItem('ali-processos-convite');
+                }
+                catch (ex) {
+                    if (ex.message.includes('outro e-mail'))
+                        return avisar('Convite para outro e-mail. Saia e entre com a conta convidada.');
+                    if (ex.message.includes('Convite vencido')) {
+                        sessionStorage.removeItem('ali-processos-convite');
+                        return avisar('Convite vencido, cancelado ou usado. Peça outro.');
+                    }
+                    return avisar('Não foi possível aceitar o convite. Confira a conexão e tente novamente.');
+                }
+            }
+            const { data, error } = await db.from('memberships').select('*,workspaces(nome)').eq('user_id', uid);
+            if (error)
+                throw error;
+            set(data);
+            if (id) {
+                const r = await db.from('processes').select('*,import_records(*)').eq('id', id).maybeSingle();
+                if (r.error || !r.data)
+                    return avisar('Processo inexistente ou sem acesso. Volte à lista.');
+                processo(r.data);
+                ultimo = r.data.workspace_id;
+            }
+            const ativo = data.find(m => m.workspace_id === ultimo) || data[0];
+            if (ativo) {
+                trocar(ativo);
+                localStorage.setItem(key, ativo.workspace_id);
+                if (path === '/')
+                    await pagina(ativo.workspace_id, 0);
+            }
+            avisar('');
+        }
+        catch {
+            avisar('Não foi possível carregar os dados. Tente novamente.');
+        }
+    }
+    useEffect(() => { carregar(); }, []);
+    async function sair() {
+        await sairComAviso(uid, async () => {
+            const { error } = await db.auth.signOut({ scope: 'local' });
+            if (error)
+                return avisar('Falha ao sair. Confira a conexão e tente novamente.');
+            location.assign('/');
+        });
+    }
+    async function acao(tipo, item, n) {
+        const i = item?.id;
+        if (tipo === 'Criar')
+            return ir(await rpc('criar', { w, n, x: inicio }));
+        if (tipo === 'Importar') {
+            const body = new FormData();
+            body.append('arquivo', item.file);
+            body.append('w', w);
+            body.append('nome', n);
+            const r = await db.functions.invoke('ali-processos-importar', { body });
+            if (r.error)
+                throw r.error;
+            return ir(r.data);
+        }
+        if (tipo === 'Excluir') {
+            const r = await db.functions.invoke('ali-processos-excluir', { body: { i } });
+            if (r.error)
+                throw r.error;
+        }
+        else if (tipo === 'Renomear')
+            await rpc('save_process', { i, r: item.revision, x: null, n });
+        else
+            await rpc('duplicate_process', { i });
+        location.reload();
+    }
+    const admin = atual?.papel === 'admin', leitor = atual?.papel === 'leitor';
+    const original = p?.import_records;
+    const criarEspaco = <form onSubmit={async ev=>{
+        ev.preventDefault();
+        const n=ev.target.elements.nome.value.trim();
+        if(!n) return falha('Informe o nome do espaço.');
+        try {
+            localStorage.setItem(key,await rpc('novo_espaco',{n}));
+            location.assign('/');
+        } catch { falha('Não foi possível criar o espaço. Tente novamente.'); }
+    }}><label>Nome do espaço<input required name="nome"/></label><p role="alert">{motivo}</p><Button type="submit">Criar espaço</Button></form>;
+    const menu = <label>Espaço atual<select value={w} onChange={ev => { localStorage.setItem(key, ev.target.value); location.reload(); }}>{todos.map(m => <option key={m.workspace_id} value={m.workspace_id}>{m.workspaces.nome}</option>)}</select></label>;
+    return <><Sidebar editor={!!id} admin={admin} sair={sair}/>
+ {msg ? <main role="status">{msg}{!msg.startsWith('Carregando') && <><button onClick={() => location.reload()}>Tentar novamente</button><a href="/" onClick={()=>sessionStorage.removeItem('ali-processos-convite')}>Voltar à lista</a></>}</main> :
+            path === '/' ? <Lista lista={lista} leitor={leitor || !w} espacos={<>{w ? <>{menu}<details><summary>Novo espaço</summary>{criarEspaco}</details></> : criarEspaco}<Button v="link" onClick={() => {falha('');excluir(true)}}>Encerrar meu acesso</Button>
+ {conta && <Modal titulo="Encerrar meu acesso" fechar={() => excluir(false)}>
+ <p>Seu e-mail e senha permanecem no login compartilhado. Para excluir o login completo, solicite a exclusão ao administrador do ambiente. As edições locais serão apagadas. Esta ação é definitiva. Espaços onde você é a única pessoa e seus processos serão excluídos. Promova outro administrador nos espaços compartilhados antes de continuar.</p>
+ <form onSubmit={async (ev) => {
+                                ev.preventDefault();
+                                const password = new FormData(ev.target).get('senha');
+                                const r = await db.functions.invoke('ali-processos-encerrar-acesso', { body: { password } });
+                                if (r.error)
+                                    return falha('Encerramento recusado. Confira a senha e tente novamente.');
+                                if(r.data.bloqueado) return falha('Promova outro administrador antes de sair.');
+                                localStorage.removeItem(key);
+                                localStorage.removeItem('ali-processos-guia:'+uid);
+                                if(r.data.limpezaPendente) alert('Acesso encerrado. Solicite ao administrador a limpeza dos arquivos restantes.');
+                                await limpar(uid + ':').catch(() => alert('Limpe os dados deste site para apagar as edições locais.'));
+                                await db.auth.signOut({ scope: 'local' });
+                                location.assign('/');
+                            }}><label>Confirme sua senha<input type="password" name="senha" required/></label><p role="alert">{motivo}</p><Button type="submit" v="destructive">Encerrar acesso</Button></form></Modal>}</>} acao={acao} mais={mais ? () => pagina(w, lista.length) : null}/> :
+                    path === '/pessoas' ? admin ? <div>{menu}<Pessoas w={w}/></div> : <main>É necessário ser Administrador. <a href="/">Voltar</a></main> :
+                        p ? <div className="editor"><details><summary>{atual.workspaces.nome} · Detalhes</summary>{original && <><Relatorio r={original.relatorio}/><Original registro={original}/></>}</details>
+ <Editor processo={p} usuario={uid} reentrar={async () => {
+     // Preservar a fila desta conta até a recuperação. A saída voluntária limpa a fila.
+     const {error} = await db.auth.signOut({scope:'local'});
+     if (error) throw error;
+ }} leitor={leitor} enviar={c => rpc('save_process', { i: id, x: c.xml, r: c.rev })} copiar={async (x) => {
+     const novo = await rpc('duplicate_process', { i: id, x });
+     return () => ir(novo);
+ }} renomear={async (revision) => { const nome = prompt('Novo nome', p.nome); if (nome?.trim() && nome.length <= 150)
+                            await acao('Renomear', {...p,revision}, nome);else if(nome!==null)alert('Informe de 1 a 150 caracteres.'); }}/></div> :
+                            <main>Página inexistente. <a href="/">Voltar à lista</a></main>}
+ </>;
+}
+function Acesso({uid}) {
+    const [estado,mudar]=useState('verificando'), [erro,falha]=useState('');
+    useEffect(()=>{
+        db.from('profiles').select('id').eq('id',uid).maybeSingle().then(({data,error})=>{
+            mudar(error?'erro':data?'ativo':'novo');
+        });
+    },[uid]);
+    if(estado==='ativo') return <Espaco uid={uid}/>;
+    if(estado==='verificando') return <main role="status">Verificando acesso…</main>;
+    return <main style={{maxWidth:600}}><Card titulo="Ativar acesso">
+        {estado==='erro'? <p role="alert">Não foi possível verificar o acesso. <a href={location.pathname}>Tentar novamente</a></p>:
+        <form onSubmit={async ev=>{
+            ev.preventDefault();
+            const n=ev.target.elements.nome.value.trim();
+            if(!n) return falha('Informe seu nome.');
+            try {await rpc('ativar',{n,ciencia:true}); mudar('ativo');}
+            catch {falha('Confira se confirmou o e-mail e tente novamente.');}
+        }}>
+        <label>Seu nome<input required name="nome" autoComplete="name"/></label>
+        <label><input type="checkbox" required/> Estou ciente de que o login é compartilhado com outras aplicações do ambiente.</label>
+        <Button type="submit">Ativar meu acesso</Button></form>}
+        <p role="alert">{erro}</p>
+        <Button v="link" onClick={async()=>{if((await db.auth.signOut({scope:'local'})).error) falha('Falha ao sair. Tente novamente.');}}>Desistir e sair</Button>
+    </Card></main>;
+}
+export default function Nuvem() {
+    const [user, set] = useState(), [reset, rec] = useState(false);
+    useEffect(() => {
+        if (!db)
+            return;
+        const { data } = db.auth.onAuthStateChange((evt, s) => {
+            if (evt === 'PASSWORD_RECOVERY') rec(true);
+            if (!s) rec(false);
+            set(s?.user?.id || null);
+        });
+        return () => data.subscription.unsubscribe();
+    }, []);
+    if (!db)
+        return <main><h1>{produto}</h1><p>O acesso ainda não está disponível. Peça ao administrador para concluir a configuração.</p></main>;
+    if (user === undefined)
+        return <main>Carregando…</main>;
+    return user && !reset ? <Acesso key={user} uid={user}/> : <Entrada key={String(reset)} recuperar={reset}/>;
+}

@@ -1,0 +1,65 @@
+:root {
+  /* Primárias */
+  --primary: 203 100% 28%;
+  --primary-foreground: 0 0% 100%;
+  --primary-light: 203 100% 38%;
+  --primary-dark: 207 100% 17%;
+
+  /* Status */
+  --success: 147 100% 27%;
+  --success-light: 147 100% 37%;
+  --warning: 21 96% 45%;
+  --warning-light: 21 96% 55%;
+  --destructive: 0 84% 60%;
+  --destructive-foreground: 0 0% 100%;
+  --destructive-light: 0 84% 70%;
+  --info: 176 40% 54%;
+  --info-light: 176 40% 64%;
+
+  /* Neutras */
+  --background: 240 10% 96%;
+  --foreground: 222 22% 15%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 22% 15%;
+  --muted: 240 5% 94%;
+  --muted-foreground: 240 4% 46%;
+  --border: 240 6% 90%;
+
+  /* Derivados do padrão */
+  --secondary: 240 5% 94%;            /* cinza claro, igual a muted */
+  --secondary-foreground: 222 22% 15%;
+  --input: 240 6% 90%;                /* igual a border */
+  --ring: 203 100% 28%;               /* igual a primary */
+
+  /* Sidebar */
+  --sidebar-background: 207 100% 17%;
+  --sidebar-foreground: 0 0% 100%;
+  --sidebar-primary: 176 40% 54%;
+  --sidebar-primary-foreground: 207 100% 17%; /* texto escuro sobre verde-água */
+  --sidebar-accent: 207 100% 22%;
+
+  /* Raio */
+  --radius: 0.75rem;
+
+  /* Gradientes */
+  --gradient-primary: linear-gradient(135deg, hsl(203 100% 28%), hsl(207 100% 17%));
+  --gradient-success: linear-gradient(135deg, hsl(147 100% 27%), hsl(147 100% 20%));
+  --gradient-warning: linear-gradient(135deg, hsl(21 96% 45%), hsl(21 96% 35%));
+  --gradient-hero: linear-gradient(135deg, hsl(203 100% 28%) 0%, hsl(176 40% 54%) 100%);
+  --gradient-card: linear-gradient(145deg, hsl(0 0% 100%) 0%, hsl(240 10% 98%) 100%);
+
+  /* Sombras */
+  --shadow-sm: 0 1px 2px 0 hsl(203 100% 28% / 0.05);
+  --shadow-md: 0 4px 6px -1px hsl(203 100% 28% / 0.1), 0 2px 4px -1px hsl(203 100% 28% / 0.06);
+  --shadow-lg: 0 10px 15px -3px hsl(203 100% 28% / 0.1), 0 4px 6px -2px hsl(203 100% 28% / 0.05);
+  --shadow-xl: 0 20px 25px -5px hsl(203 100% 28% / 0.1), 0 10px 10px -5px hsl(203 100% 28% / 0.04);
+  --shadow-glow: 0 0 20px hsl(203 100% 28% / 0.3);
+  --success-strong: 147 100% 25%;
+  --warning-strong: 21 96% 37%;
+  --destructive-strong: 0 72% 45%;
+  --muted-foreground-strong: 240 4% 40%;
+  --input-strong: 240 5% 55%;
+  color-scheme: light;
+  --fonte: system-ui, sans-serif;
+}
+:root{--traco:hsl(var(--foreground));--papel:hsl(var(--card))}
