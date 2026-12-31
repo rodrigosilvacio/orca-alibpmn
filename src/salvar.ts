@@ -1,3 +1,4 @@
+import {dialogo} from './ui.jsx'
 import { openDB } from 'idb';
 type Copia = {
     xml: string;
@@ -127,14 +128,14 @@ export class Fila {
     retomar = () => { if(this.parada) { this.parada=false; void this.gravar(); } };
     fechar() { this.parada = true; clearTimeout(this.timer); }
 }
-export async function sairComAviso(uid: string, encerrar: () => Promise<void> | void) {
-    if (!confirm('Sair apagará as edições locais não enviadas. Continuar?'))
+export async function sairComAviso(uid: string, encerrar: () => Promise<void> | void, origem?: HTMLElement) {
+    if (!await dialogo('Sair da conta?', 'Sair apagará as edições locais não enviadas.', 'Sair',undefined,150,'Cancelar',origem))
         return;
     try {
         await limpar(uid + ':');
     }
     catch {
-        alert('Não foi possível limpar as cópias locais. Limpe os dados deste site neste dispositivo.');
+        await dialogo('Cópias locais preservadas','Não foi possível limpar as cópias locais. Limpe os dados deste site neste dispositivo.');
     }
     await encerrar();
 }

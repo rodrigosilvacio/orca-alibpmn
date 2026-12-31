@@ -1,3 +1,4 @@
+import {useConferencia,Conferir,Origens} from './Conferencia';
 import { useEffect, useState, useRef } from 'react';
 import Viewer from 'bpmn-js/lib/NavigatedViewer';
 import minimap from 'diagram-js-minimap';
@@ -5,16 +6,16 @@ import 'bpmn-js/dist/assets/diagram-js.css';
 import 'bpmn-js/dist/assets/bpmn-js.css';
 import 'bpmn-js/dist/assets/bpmn-font/css/bpmn.css';
 import 'diagram-js-minimap/assets/diagram-js-minimap.css';
-import { gp, campos, validar, propriedades } from './bpmn';
+import { gp, validar, propriedades } from './bpmn';
 import { Fila, recuperar, confirmar } from './salvar';
 import { exportar } from './exportar';
 import { useDiscovery } from './useDiscovery';
-import { Button, Modal, Opcoes } from './ui';
-import { Plus, Minus, Maximize, Undo2, Redo2, HelpCircle, ListTree, SlidersHorizontal, TriangleAlert, CloudCheck, Eye, Clock3, ChevronDown, X, Circle, Square, Diamond, ArrowRight, CircleDot } from 'lucide-react';
+import { Button, Modal, Opcoes, dialogo } from './ui';
+import { Plus, Minus, Maximize, Undo2, Redo2, HelpCircle, ListTree, SlidersHorizontal, TriangleAlert, CloudCheck, Eye, Clock3, ChevronDown, X, Circle, Map as Mapa, ArrowRight } from 'lucide-react';
 const nomes = { responsavel: 'Responsável', sistema: 'Sistema', entradas: 'Entradas', saidas: 'Saídas', tempo: 'Tempo estimado (minutos)', riscos: 'Riscos', nivel: 'Nível', controles: 'Controles' };
 const tipos = { Task: 'Tarefa', StartEvent: 'Início', EndEvent: 'Fim', ExclusiveGateway: 'Decisão', SubProcess: 'Subprocesso', TextAnnotation: 'Anotação', DataObjectReference: 'Objeto de dados', DataStoreReference: 'Depósito de dados', Group: 'Grupo', Participant: 'Pool' };
 const tiposExibidos = { ...tipos, SequenceFlow:'Fluxo de sequência', MessageFlow:'Fluxo de mensagem', Process:'Processo', Lane:'Raia', UserTask:'Tarefa de usuário', ServiceTask:'Tarefa de serviço', ParallelGateway:'Decisão paralela' };
-const paineis = { Estrutura: ListTree, Propriedades: SlidersHorizontal, Problemas: TriangleAlert };
+const paineis = { Estrutura: ListTree, Propriedades: SlidersHorizontal, Conferir: TriangleAlert };
 function nomeTipo(el) {
     const tipo = el?.type?.slice(5);
     return tiposExibidos[tipo] || tipo || 'Elemento';
@@ -48,13 +49,14 @@ function ajustarTela(editor, editar, forcar = false) {
     }
 }
 
-function ControlesCanvas({ canvas, eventos, inicio, criar, ajustar }) {
+function ControlesCanvas({ mapa, canvas, eventos, inicio, criar, ajustar }) {
     const [vista, mudar] = useState(() => canvas.viewbox());
     useEffect(() => {
         const atualizar = ({viewbox}) => mudar(viewbox);
         eventos.on('canvas.viewbox.changed', atualizar);
         return () => eventos.off('canvas.viewbox.changed', atualizar);
     }, [eventos]);
+    const [aberto,exibir]=useState(!!mapa.isOpen())
     const escala = vista.scale;
     return <>
         {inicio && <div className="primeira" style={{left:(inicio.x+inicio.width-vista.x)*escala,top:(inicio.y+inicio.height/2-vista.y)*escala}}>
@@ -65,40 +67,98 @@ function ControlesCanvas({ canvas, eventos, inicio, criar, ajustar }) {
             <span>{Math.round(escala*100)}%</span>
             <button title="Ampliar" aria-label="Ampliar" onClick={() => canvas.zoom(canvas.zoom() * 1.2)}><Plus size={16}/></button>
             <button title="Ajustar à tela" aria-label="Ajustar à tela" onClick={ajustar}><Maximize size={16}/></button>
+            <button title={aberto?'Fechar minimapa':'Abrir minimapa'} aria-label="Minimapa" aria-pressed={aberto} onClick={()=>{mapa.toggle();exibir(!!mapa.isOpen())}}><Mapa size={16}/></button>
         </div>
     </>;
 }
-function Painel({ e, el, editar, foco, erro }) {
+function Painel({ grupo, confirmar, e, el, editar, foco }) {
     const b = el.businessObject, d = b.extensionElements?.values?.find(x => x.$type === 'gp:Dados');
+    const decisao = b.$type === 'bpmn:SequenceFlow' &&
+        ['bpmn:ExclusiveGateway','bpmn:InclusiveGateway','bpmn:ComplexGateway'].includes(b.sourceRef?.$type);
+    const [invalido,invalidar]=useState('')
+    const [valores,atualizar]=useState({})
+    const atividade=b.$instanceOf('bpmn:Activity')
+    const valor=k=>valores[k]??(k==='tempo'?d?.tempo?.replace(/^PT(.*)M$/, '$1'):d?.[k])
+    const quantidade=ks=>ks.filter(k=>valor(k)?.trim()).length
+    const campo=k=>!editar?(valor(k)&&<p key={k}><strong>{nomes[k]}</strong><br/>{valor(k)}</p>):
+        <label key={k}>{nomes[k]}{k==='nivel'?<select name={k} defaultValue={d?.nivel}><option/><option>baixo</option><option>médio</option><option>alto</option></select>:
+        <input name={k} aria-invalid={k==='tempo'&&!!invalido} defaultValue={valor(k)}/>}
+        {k==='tempo'&&invalido&&<span role="alert">{invalido}</span>}</label>
+    function extras(titulo,ks){
+        const n=quantidade(ks)
+        return atividade&&(editar||n>0)&&grupo(titulo,n,ks.map(campo))
+    }
     const alterado = useRef(false);
     function aplicar(form) {
         if (!alterado.current) return;
-        const dados = Object.fromEntries(new FormData(form));
+        const { condicao, ...dados } = Object.fromEntries(new FormData(form));
         try {
             const props = propriedades(e.get('moddle'), b, dados);
+            if (decisao && condicao !== (b.conditionExpression?.body ?? '')) {
+                props.conditionExpression = condicao.trim() ? e.get('moddle').create('bpmn:FormalExpression', {
+                    body: condicao, language: b.conditionExpression?.language
+                }) : undefined;
+                if (props.conditionExpression) props.conditionExpression.$parent = b;
+            }
             if (b.$type === 'bpmn:TextAnnotation') {
                 props.text = props.name;
                 delete props.name;
             }
             e.get('modeling').updateProperties(el, props);
+            confirmar(el.id);
             alterado.current = false;
-            erro('');
+            invalidar('');
         }
         catch (ex) {
-            erro(ex.message);
+            invalidar(ex.message);
         }
     }
-    return <form onChange={() => { alterado.current = true; }} onSubmit={ev => { ev.preventDefault(); aplicar(ev.currentTarget); }} onBlur={ev => { if (editar && ev.target.name)
-        aplicar(ev.currentTarget); }}>
- <fieldset disabled={!editar}><label>Nome<input autoFocus={foco} name="nome" defaultValue={b.name ?? b.text ?? (!el.parent ? e.nomeProcesso : '')}/></label>
- <label>Descrição<textarea name="descricao" defaultValue={b.documentation?.[0]?.text}/></label>
- {b.$instanceOf('bpmn:Activity') && campos.map(k => <label key={k}>{nomes[k]}{k === 'nivel' ? <select name={k} defaultValue={d?.nivel}><option /><option>baixo</option><option>médio</option><option>alto</option></select> : <input name={k} defaultValue={k === 'tempo' ? d?.tempo?.replace(/^PT(.*)M$/, '$1') : d?.[k]}/>}</label>)}
- {editar && <Button type="submit">Aplicar</Button>}</fieldset></form>;
+    const nome=b.name??b.text??(!el.parent?e.nomeProcesso:'')
+    const descricao=b.documentation?.[0]?.text
+    const sobre=<><label>Nome<input autoFocus={foco} name="nome" defaultValue={nome}/></label>
+ <label>Descrição<textarea name="descricao" defaultValue={descricao}/></label>
+ {decisao && <>
+    <label>Condição<textarea key={b.conditionExpression?.body} name="condicao" defaultValue={b.conditionExpression?.body ?? ''}/></label>
+    <label><input type="checkbox" checked={b.sourceRef.default === b} onChange={ev => {
+        ev.stopPropagation();
+        e.get('modeling').updateProperties(el.source, { default: ev.target.checked ? b : undefined });
+    }}/> Saída padrão</label>
+ </>}
+
+    </>
+    const leitura=<>{nome&&<p><strong>Nome</strong><br/>{nome}</p>}{descricao&&<p><strong>Descrição</strong><br/>{descricao}</p>}
+      {decisao&&b.conditionExpression?.body&&<p><strong>Condição</strong><br/>{b.conditionExpression.body}</p>}
+      {decisao&&b.sourceRef.default===b&&<p>Saída padrão</p>}</>
+    return <form onChange={ev=>{alterado.current=true;atualizar({...valores,[ev.target.name]:ev.target.value})}}
+        onSubmit={ev=>{ev.preventDefault();aplicar(ev.currentTarget)}} onBlur={ev=>{
+            if(!editar||!ev.target.name)return
+            const destino=ev.relatedTarget?.closest('.djs-context-pad [data-action]')
+            aplicar(ev.currentTarget)
+            // O motor recria os atalhos ao atualizar o nome. Preserve o foco do teclado.
+            if(destino&&!destino.isConnected){
+                const seletor='.djs-context-pad.open [data-action="'+CSS.escape(destino.dataset.action)+'"]'
+                queueMicrotask(()=>e.get('canvas').getContainer().querySelector(seletor)?.focus())
+            }
+        }}>
+        {grupo(el.parent?'Sobre a etapa':'Sobre o processo',null,<>{editar?sobre:leitura}{atividade&&['responsavel','sistema'].map(campo)}
+            {b.$instanceOf('bpmn:Gateway')&&el.outgoing.map(o=><p key={o.id}><strong>{o.target.businessObject.name||nomeTipo(o.target)}</strong> · {o.businessObject.conditionExpression?.body||o.businessObject.name||(b.default===o.businessObject?'Saída padrão':'Sem condição')}</p>)}</>)}
+        {extras('Entradas e saídas',['entradas','saidas'])}
+        {extras('Tempo e riscos',['tempo','riscos','nivel','controles'])}
+    </form>;
 }
-export default function Editor({ processo: p, usuario, leitor = false, enviar, copiar, reentrar, renomear, consultar, preview = false }) {
+export default function Editor({ rpc, processo: p, usuario, leitor = false, enviar, copiar, reentrar, renomear, consultar, preview = false }) {
+    const [grupos,abrirGrupo]=useState({'Sobre a etapa':true})
+    function grupo(titulo,n,conteudo){
+        return <details className="grupo" open={(grupos[titulo]??titulo==='Sobre o processo')}><summary onClick={ev=>{
+            ev.preventDefault()
+            abrirGrupo(g=>({...g,[titulo]:!(g[titulo]??titulo==='Sobre o processo')}))
+        }}>{titulo}{n!==null&&<span> · {n}</span>}</summary>{conteudo}</details>
+    }
+    const adicionarAtual=useRef()
+    adicionarAtual.current=adicionar
     const ref = useRef(), fila = useRef(), ultimo = useRef(p.bpmn_xml);
     const preparando = useRef(false);
-    const [e, setE] = useState(), [sel, selecionar] = useState([]), [aba, abrir] = useState(''), [alerta, erro] = useState(''), [estado, status] = useState(enviar ? '' : 'Somente local');
+    const [e, setE] = useState(), [sel, selecionar] = useState([]), [aba, abrir] = useState(p.origem==='conversa'?'Conferir':''), [alerta, erro] = useState(''), [estado, status] = useState(enviar ? '' : 'Somente local');
     const [ajuda, mostrar] = useState(false), [foco, ativar] = useState(false), [problemas, listar] = useState([]);
     const [pequena, resize] = useState(innerWidth < 1024);
     const editar = !leitor && !pequena;
@@ -129,7 +189,7 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
                 return;
             const css = getComputedStyle(document.documentElement);
             const cor = k => css.getPropertyValue('--' + k).trim();
-            const textos = { 'Open minimap': 'Abrir minimapa', 'Close minimap': 'Fechar minimapa', 'Activate hand tool': 'Mover diagrama', 'Activate lasso tool': 'Selecionar vários', 'Activate create/remove space tool': 'Ajustar espaço', 'Activate global connect tool': 'Conectar', 'Create task': 'Criar tarefa', 'Create start event': 'Criar início', 'Create end event': 'Criar fim', 'Create gateway': 'Criar decisão', 'Create expanded sub-process': 'Criar subprocesso expandido', 'Create data object reference': 'Criar objeto de dados', 'Create data store reference': 'Criar depósito de dados', 'Create pool/participant': 'Criar pool', 'Create group': 'Criar grupo' };
+            const textos = { 'Create intermediate/boundary event':'Criar evento intermediário ou de borda','Delete':'Excluir elemento','Append intermediate/boundary event':'Evento intermediário ou de borda','Change element':'Alterar tipo','Add text annotation':'Adicionar anotação','Connect to other element':'Conectar a outro elemento', 'Open minimap': 'Abrir minimapa', 'Close minimap': 'Fechar minimapa', 'Activate hand tool': 'Mover diagrama', 'Activate lasso tool': 'Selecionar vários', 'Activate create/remove space tool': 'Ajustar espaço', 'Activate global connect tool': 'Conectar', 'Create task': 'Criar tarefa', 'Create start event': 'Criar início', 'Create end event': 'Criar fim', 'Create gateway': 'Criar decisão', 'Create expanded sub-process': 'Criar subprocesso expandido', 'Create data object reference': 'Criar objeto de dados', 'Create data store reference': 'Criar depósito de dados', 'Create pool/participant': 'Criar pool', 'Create group': 'Criar grupo' };
             const translate = (s, vars = {}) => (textos[s] || s).replace(/\{([^}]+)\}/g, (m, k) => vars[k] ?? m);
             editor = new Motor({ container: ref.current, additionalModules: [minimap, { translate: ["value", translate] }], moddleExtensions: { gp }, bpmnRenderer: { defaultStrokeColor: cor('traco'), defaultFillColor: cor('papel') }, textRenderer: { defaultStyle: { fontFamily: css.getPropertyValue('--fonte') } } });
             let rev = p.revision;
@@ -137,7 +197,9 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
             if (editar && enviar && !fila.current) {
                 const local = await recuperar(chave).catch(() => null);
                 if (local) {
-                    restaurar = confirm('Recuperar alterações locais de ' + new Date(local.data).toLocaleString('pt-BR') + '? Cancelar descarta esta cópia.');
+                    if(cancelado)return
+                    const descartar=await dialogo('Recuperar alterações locais?', 'Cópia de '+new Date(local.data).toLocaleString('pt-BR')+'. Recuperar retoma a edição. Descartar abre a versão do servidor e apaga a cópia.', 'Descartar',undefined,150,'Recuperar')
+                    restaurar=!descartar;
                     if (restaurar) {
                         ultimo.current = local.xml;
                         rev = local.rev;
@@ -176,6 +238,47 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
                     if (restaurar)
                         f.editar(ultimo.current);
                 }
+                const proximos={'append.append-task':['Tarefa','Task'],'append.gateway':['Decisão','ExclusiveGateway'],'append.end-event':['Fim','EndEvent']}
+                // Mantenha a âncora no mesmo sistema de coordenadas do desenho.
+                let opcoes
+                function posicionar(){
+                    if(!opcoes?.html.isConnected)return
+                    const {target,html}=opcoes
+                    if(Array.isArray(target)||target.waypoints)return
+                    const tela=editor.get('canvas')
+                    const caixa=tela.getAbsoluteBBox(target)
+                    html.classList.add('opcoes-etapa')
+                    html.style.setProperty('--opcoes-x',(caixa.x+caixa.width+8*tela.zoom())+'px')
+                    html.style.setProperty('--opcoes-y',caixa.y+'px')
+                }
+                editor.on(['canvas.viewbox.changed','canvas.resized','element.changed'],posicionar)
+                editor.on('contextPad.close',()=>{opcoes=null})
+                editor.on('contextPad.open',({current})=>{
+                    opcoes=current
+                    posicionar()
+                    for(const [id,[titulo,tipo]] of Object.entries(proximos)){
+                        const item=current.html.querySelector('[data-action="'+id+'"]')
+                        if(!item)continue
+                        item.title=titulo
+                        item.setAttribute('aria-label',titulo)
+                        item.setAttribute('role','button')
+                        item.tabIndex=0
+                        // O blur redesenha o menu. Aplique a edição no clique para preservar o alvo.
+                        item.onmousedown=ev=>ev.preventDefault()
+                        current.entries[id].action.click=()=>{
+                            if(document.activeElement?.closest('.editor aside'))document.activeElement.blur()
+                            adicionarAtual.current(tipo)
+                        }
+                        item.onkeydown=ev=>{
+                            if(['Enter',' '].includes(ev.key)){ev.preventDefault();ev.stopPropagation();adicionarAtual.current(tipo)}
+                        }
+                    }
+                })
+                const avisoExclusao='Elemento excluído. Use Desfazer na barra superior para recuperá-lo.'
+                editor.on('commandStack.elements.delete.postExecuted',({context})=>{
+                    if(context.elements?.some(el=>el.businessObject?.$instanceOf('bpmn:FlowNode')))erro(avisoExclusao)
+                })
+                editor.on('commandStack.elements.delete.reverted',()=>erro(msg=>msg===avisoExclusao?'':msg))
                 let alteracao = 0;
                 editor.on('commandStack.changed', async () => {
                     const numero = ++alteracao;
@@ -211,6 +314,16 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
     } }, []);
     const get = k => e.get(k), canvas = e && get('canvas');
     const elementos = e ? get('elementRegistry').getAll().filter(x => x.parent && !x.labelTarget) : [];
+    const revisao=useConferencia(p,rpc,e,elementos,erro)
+    const total=problemas.length+revisao.total
+    const confirmarEdicao=useRef()
+    confirmarEdicao.current=revisao.confirmar
+    useEffect(()=>{
+        if(!e||!editar||!revisao.ativo)return
+        const aoEditar=ev=>confirmarEdicao.current(ev.context.element?.id)
+        e.on('commandStack.element.updateLabel.executed',aoEditar)
+        return ()=>e.off('commandStack.element.updateLabel.executed',aoEditar)
+    },[e,editar,revisao.ativo])
     const nodes = [], vistos = new Set();
     function visitar(n) {
         if (!n || vistos.has(n) || !elementos.includes(n))
@@ -248,6 +361,7 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
             const novo = conectar
                 ? model.appendShape(a, s, get('eventBus').fire('autoPlace', {source:a, shape:s}) || pos, a.parent)
                 : model.createShape(s, pos, canvas.getRootElement());
+            abrirGrupo(g=>({...g,'Sobre a etapa':true}))
             ir(novo);
             ativar(true);
             abrir('Propriedades');
@@ -270,10 +384,10 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
     const discovery = useDiscovery(consultar,
         () => preparando.current || fila.current?.atual || fila.current?.bloqueio || resolvendo,
         () => fila.current?.rev ?? p.revision);
-    async function resolverConflito(duplicar) {
+    async function resolverConflito(duplicar,origem) {
         const f = fila.current, pendente = f?.atual;
         if (!pendente || resolvendo) return;
-        if (!duplicar && !confirm('Descartar edições locais e carregar a versão salva?')) return;
+        if (!duplicar && !await dialogo('Recarregar processo?', 'As edições locais serão substituídas pela versão salva.', 'Recarregar',undefined,150,'Cancelar',origem)) return;
         resolver(true);
         erro('');
         let abrirCopia;
@@ -298,7 +412,7 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
         catch { /* armazenamento opcional */ }
     }
     const modo = editar ? 'Edição' : 'Consulta';
-    const situacao = resolvendo ? 'Aguarde…' : leitor ? 'Consulta' : estado;
+    const situacao = resolvendo ? 'Aguarde…' : leitor ? 'Consulta' : estado || modo;
     const avisoLongo = situacao.length>29 || estado.startsWith('conflito');
     const salvo = estado.startsWith('Salvo às') || estado==='Versão carregada';
     const IconeEstado = leitor ? Eye : salvo ? CloudCheck : avisoLongo ? TriangleAlert : Clock3;
@@ -311,10 +425,10 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
  {e && <>
  <div className="ferramentas">
  {editar && <div className="historico"><button aria-label="Desfazer" title="Desfazer" onClick={() => get('commandStack').undo()}><Undo2 size={17}/></button><button aria-label="Refazer" title="Refazer" onClick={() => get('commandStack').redo()}><Redo2 size={17}/></button></div>}
- {Object.entries(paineis).map(([a,Icone]) => <button key={a} title={a} aria-label={a==='Problemas'?a+' '+problemas.length:a} aria-expanded={aba === a} onClick={() => abrir(aba === a ? '' : a)}><Icone size={16}/><span>{a}</span>{a === 'Problemas' && <> <b>{problemas.length}</b></>}</button>)}
- <button title="Ajuda" aria-label="Ajuda" onClick={() => mostrar(true)}><HelpCircle size={18}/></button>
+ {Object.entries(paineis).map(([a,Icone]) => <button key={a} title={a} aria-label={a==='Conferir'?a+' '+total:a} aria-expanded={aba === a} onClick={() => abrir(aba === a ? '' : a)}><Icone size={16}/><span>{a}</span>{a === 'Conferir' && <> <b>{total}</b></>}</button>)}
+ <button title="Ajuda" aria-label="Ajuda" onClick={ev => mostrar(ev.currentTarget)}><HelpCircle size={18}/></button>
  </div>
- {!preview && discovery.botao}
+ {!preview && <>{discovery.botao()}{discovery.descricao}</>}
  {!preview && <Opcoes titulo="Exportar" itens={{ BPMN: () => baixar('bpmn'), SVG: () => baixar('svg') }}/>}</>}
  </header>
  {discovery.mensagem}
@@ -337,19 +451,19 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
  }}>Entrar novamente</Button>}
  {estado.startsWith('conflito') && <div>
  <Button disabled={resolvendo} onClick={() => resolverConflito(true)}>Salvar como cópia</Button>
- <Button v="outline" disabled={resolvendo} onClick={() => resolverConflito(false)}>Recarregar</Button>
+ <Button v="outline" disabled={resolvendo} onClick={ev => resolverConflito(false,ev.currentTarget)}>Recarregar</Button>
  </div>}
   {estado.includes('Tente') && <button onClick={() => fila.current.gravar()}>Tentar novamente</button>}
  <div className="area" inert={resolvendo}><div className="prancheta">
  <svg className="pontos" aria-hidden="true" width="100%" height="100%"><defs><pattern id="grade-bpmn" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="currentColor"/></pattern></defs><rect width="100%" height="100%" fill="url(#grade-bpmn)"/></svg>
  <div className="canvas" ref={ref}/>
- {e && <ControlesCanvas canvas={canvas} eventos={get('eventBus')} inicio={!ajuda && primeiro}
+ {e && <ControlesCanvas mapa={get("minimap")} canvas={canvas} eventos={get('eventBus')} inicio={!ajuda && primeiro}
     criar={()=>adicionar('Task')} ajustar={()=>ajustarTela(e, editar, true)}/>}
  </div>
  {e && aba && <aside><header><h2>{aba}</h2><button aria-label="Recolher painel" title="Recolher painel" onClick={()=>abrir('')}><X size={17}/></button></header>
- {aba === 'Processo' && <><p>{p.nome}</p>{editar && renomear && <button onClick={async()=>{
+ {aba === 'Processo' && <><p>{p.nome}</p>{editar && renomear && <button onClick={async ev=>{
  if(fila.current?.atual)return erro('Aguarde o salvamento antes de renomear.')
- try{await renomear(fila.current?.rev??p.revision)}
+ try{await renomear(fila.current?.rev??p.revision,ev.currentTarget)}
  catch{erro('Falha ao renomear. Confira se outra pessoa alterou o processo.')}
  }}>Renomear</button>}</>}
  {aba === 'Estrutura' && <>
@@ -358,7 +472,7 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
                 (ev.key === 'ArrowDown' ? ev.target.nextElementSibling : ev.target.previousElementSibling)?.focus();
             } }}>
  {nodes.map(n => <button role="treeitem" key={n.id} aria-selected={sel.includes(n)} onClick={() => ir(n)}><span>{nomeTipo(n)}{n.businessObject.name && ' · '+n.businessObject.name}</span><small><ArrowRight size={13}/>{n.outgoing?.map(o => o.target?.businessObject.name || nomeTipo(o.target)).join(', ') || (n.target && (n.target.businessObject.name || nomeTipo(n.target))) || 'Sem saída'}</small></button>)}</div>
- {editar && <><Button onClick={() => adicionar("Task")}><Plus size={16}/>Adicionar tarefa</Button><label>Adicionar<select value="" onChange={ev => adicionar(ev.target.value)}><option value="">Escolha o tipo</option>{Object.entries(tipos).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+ {editar && <><label>Adicionar<select aria-label="Adicionar" value="" onChange={ev => adicionar(ev.target.value)}><option value="">Escolha o tipo</option>{Object.entries(tipos).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
  {sel.length === 1 && <>
  <label>Conectar a<select value="" onChange={ev => {
                             const t = nodes.find(n => n.id === ev.target.value);
@@ -368,23 +482,24 @@ export default function Editor({ processo: p, usuario, leitor = false, enviar, c
                                 erro('Conexão não permitida. Escolha outro destino.');
                         }}><option value="">Escolha o destino</option>{nodes.filter(n => n !== alvo && !n.waypoints).map(n => <option key={n.id} value={n.id}>{n.businessObject.name || n.id}</option>)}</select></label>
  {!alvo.waypoints && [['Esquerda', -20, 0], ['Direita', 20, 0], ['Subir', 0, -20], ['Descer', 0, 20]].map(([s, x, y]) => <button key={s} onClick={() => get('modeling').moveShape(alvo, { x, y })}>{s}</button>)}
- <button onClick={() => { if (confirm('Excluir elemento e conexões?'))
+ <button onClick={() => {
                         get('modeling').removeElements(sel); }}>Excluir</button></>}
  {sel.length >= 2 && <button onClick={() => get('alignElements').trigger(sel, 'middle')}>Alinhar pelo meio</button>}
  {sel.length >= 3 && <button onClick={() => get('distributeElements').trigger(sel, 'horizontal')}>Distribuir</button>}</>}
  </>}
  {aba === 'Propriedades' && (sel.length > 1 ? <p>{sel.length} elementos. Selecione apenas um.</p> : <>
+ <Origens revisao={revisao} alvo={alvo} editar={editar}/>
  <p className="tipo-alvo">{nomeTipo(alvo)}</p>
- {editar && alvo.businessObject.$instanceOf('bpmn:FlowNode') && alvo.type!=='bpmn:EndEvent' && <div className="seguir"><span>Conectar a seguir</span>
-    <button onClick={()=>adicionar('Task')}><Square size={14}/>Tarefa</button>
-    <button onClick={()=>adicionar('ExclusiveGateway')}><Diamond size={14}/>Decisão</button>
-    <button onClick={()=>adicionar('EndEvent')}><CircleDot size={14}/>Fim</button>
- </div>}
- <Painel key={alvo.id} e={e} el={alvo} editar={editar} foco={foco} erro={erro}/></>)}
- {aba === 'Problemas' && (problemas.length ? problemas.map(({ id, msg, aviso }, i) => <button key={i} className={aviso ? 'aviso' : 'erro'} onClick={() => ir(get('elementRegistry').get(id))}>{aviso ? 'Aviso' : 'Erro'} · {id} · {msg}</button>) : 'Nenhum problema encontrado.')}
+ <Painel grupo={grupo} confirmar={revisao.confirmar} key={alvo.id} e={e} el={alvo} editar={editar} foco={foco}/><Origens grupo={grupo} revisao={revisao} alvo={alvo} editar={editar}/></>)}
+ {aba === 'Conferir' && <>
+ {revisao.ativo&&<Conferir revisao={revisao} editar={editar} selecionar={n=>{ir(n);abrir('Propriedades')}}/>}
+ {!!problemas.length && <><h3>Erros e avisos · {problemas.length}</h3>{problemas.map(({ id, msg, aviso }, i) => <button key={i} className={aviso ? 'aviso' : 'erro'} onClick={() => ir(get('elementRegistry').get(id))}>{aviso ? 'Aviso' : 'Erro'} · {id} · {msg}</button>)}</>}
+ {!total&&<p>{'Conferência concluída. Próximo passo: Gerar Discovery.'}</p>}
+ </>}
  </aside>}</div>
- {ajuda && <Modal titulo="Como usar o diagrama" fechar={fecharGuia}><div className="guia">
-    {editar && <p><Circle size={19}/><span><strong>Conecte as etapas</strong>Em Propriedades, escolha Tarefa, Decisão ou Fim para continuar a partir da etapa selecionada.</span></p>}
+ {ajuda && <Modal origem={ajuda} titulo="Como usar o diagrama" fechar={fecharGuia}><div className="guia">
+    {editar && <p><Circle size={19}/><span><strong>Conecte as etapas</strong>Junto ao elemento, escolha Tarefa, Decisão ou Fim para continuar a partir da etapa selecionada.</span></p>}
+    <p><Mapa size={19}/><span><strong>Arquivos do processo</strong>BPMN é o formato do diagrama. Discovery é o relatório do processo e das perguntas em aberto.</span></p>
     <p><ListTree size={19}/><span><strong>Encontre uma etapa</strong>Abra Estrutura para percorrer os elementos com as setas do teclado.</span></p>
     <p><SlidersHorizontal size={19}/><span><strong>{editar?'Edite':'Consulte'} os detalhes</strong>Selecione um elemento e abra Propriedades para ver o nome, a descrição e outros campos.</span></p>
     <p><HelpCircle size={19}/><span><strong>Atalhos</strong>Pressione ? para ver esta ajuda. {editar && ((/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl') + ' com Z desfaz, C copia e V cola no desenho.')}</span></p>

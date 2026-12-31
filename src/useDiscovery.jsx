@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { FileText, CircleCheck, Info, TriangleAlert, X } from 'lucide-react'
+import { FileText, CircleCheck, Copy, Hourglass, Info, TriangleAlert, X } from 'lucide-react'
+import { Tooltip } from 'radix-ui'
 import { gerarDiscovery } from './discovery'
 
 const mensagens = {
@@ -14,10 +15,15 @@ const mensagens = {
 
 export async function consultarDiscovery(db,id) {
     const {data,error,status} = await db.from('processes')
-        .select('id,nome,bpmn_xml,revision,alterado_em').eq('id',id).maybeSingle().retry(false)
+        .select('id,nome,bpmn_xml,revision,alterado_em,origem,workspace_id').eq('id',id).maybeSingle().retry(false)
     if (status===401) throw Error('sessao')
     if (status===403) return null
     if (error || (data && data.id!==id)) throw Error('falha')
+    if(data?.origem==='conversa'){
+        const r=await db.rpc('conferencia',{w:data.workspace_id,p:id})
+        if(r.error)throw Error('falha')
+        data.conferencia=r.data
+    }
     return data
 }
 
@@ -30,9 +36,9 @@ function baixar({arquivo,texto}) {
 
 export function useDiscovery(consultar,pendente,revisao) {
     const [online,conexao]=useState(navigator.onLine)
-    const [ocupado,ocupar]=useState(false)
+    const [ocupados,ocupar]=useState(new Set())
     const [resultado,informar]=useState(null)
-    const tratando=useRef(false), ativo=useRef(true), descricao=useId()
+    const tratando=useRef(new Set()), ativo=useRef(true), descricao=useId()
     useEffect(()=>{
         ativo.current=true
         const atualizar=()=>conexao(navigator.onLine)
@@ -47,53 +53,91 @@ export function useDiscovery(consultar,pendente,revisao) {
     function impedimento() {
         if (!consultar) return mensagens.local
         if (!online || !navigator.onLine) return mensagens.offline
-        return pendente() ? mensagens.pendente : ''
+        return pendente?.() ? mensagens.pendente : ''
     }
-    async function solicitar() {
-        if (tratando.current) return
+    function emAndamento(id,estado) {
+        if (estado) tratando.current.add(id)
+        else tratando.current.delete(id)
+        ocupar(new Set(tratando.current))
+    }
+    async function solicitar(item,origem) {
+        const id=item?.id
+        if (tratando.current.has(id)) return
+        const mostrar=retorno=>informar({item,origem,...retorno})
         const motivo=impedimento()
-        if (motivo) return informar({motivo})
-        tratando.current=true
-        ocupar(true)
+        if (motivo) return mostrar({motivo})
+        emAndamento(id,true)
         informar(null)
-        const anterior=revisao()
+        const anterior=item?.revision ?? revisao?.()
         try {
-            const processo=await consultar()
+            const processo=await consultar(id)
             if (!ativo.current) return
-            if (!processo) return informar({erro:mensagens.semAcesso})
+            if (!processo) return mostrar({erro:mensagens.semAcesso})
             const hoje=new Date()
             const data=[hoje.getFullYear(),hoje.getMonth()+1,hoje.getDate()].map(n=>String(n).padStart(2,'0')).join('-')
             const gerado=await gerarDiscovery(processo,data)
             if (!ativo.current) return
-            if (!gerado) return informar({erro:mensagens.vazio})
+            if (!gerado) return mostrar({erro:mensagens.vazio})
             baixar(gerado)
             const q=gerado.perguntas
             const aviso=processo.revision>anterior?' O arquivo usa a revisão '+processo.revision+', mais nova que a da tela. Recarregue para vê-la.':''
-            informar({sucesso:'Discovery gerado: '+gerado.arquivo+'. '+q+(q===1?' pergunta':' perguntas')+' em aberto. Confira dados pessoais antes de compartilhar.'+aviso})
+            mostrar({markdown:gerado.texto,sucesso:'Discovery gerado: '+gerado.arquivo+'. '+q+(q===1?' pergunta':' perguntas')+' em aberto. Confira dados pessoais antes de compartilhar.'+aviso})
         } catch (ex) {
-            if (ativo.current) informar({erro:ex.message==='sessao'?mensagens.sessao:mensagens.falha,repetir:true})
+            if (ativo.current) mostrar({erro:ex.message==='sessao'?mensagens.sessao:mensagens.falha,repetir:true})
         } finally {
-            tratando.current=false
-            if (ativo.current) ocupar(false)
+            if (ativo.current) emAndamento(id,false)
         }
     }
+    async function copiar() {
+        let copia
+        try {
+            await navigator.clipboard.writeText(resultado.markdown)
+            copia='Texto copiado.'
+        } catch {
+            copia='Não foi possível copiar o texto. Use o arquivo baixado.'
+        }
+        // A resposta do navegador pode chegar após dispensar ou gerar outro arquivo.
+        informar(atual=>atual===resultado?{...atual,copia}:atual)
+    }
     const motivo=impedimento()
-    const dica=ocupado?'Gerando…':motivo
     const texto=resultado && (resultado.erro || resultado.sucesso || (resultado.motivo && motivo))
     const Icone=resultado?.erro?TriangleAlert:resultado?.sucesso?CircleCheck:Info
-    const rotulo=ocupado?'Gerando…':'Gerar Discovery'
+    function botao(item) {
+        const ocupado=ocupados.has(item?.id)
+        const rotulo=ocupado?'Gerando…':'Gerar Discovery'
+        const dica=ocupado?rotulo:motivo || 'Gerar Discovery — resumo do processo e das dúvidas em aberto.'
+        const acao=<button className={item?'ghost icon-size discovery':'outline discovery'} type="button"
+            aria-label={item?(ocupado?'Gerando Discovery de ':'Gerar Discovery de ')+item.nome:rotulo}
+            title={item?undefined:dica} aria-disabled={ocupado || !!motivo} aria-busy={ocupado}
+            aria-describedby={motivo?descricao:undefined} onClick={ev=>solicitar(item,ev.currentTarget)}>
+            {ocupado?<Hourglass size={17}/>:<FileText size={17}/>}{!item && <span>{rotulo}</span>}
+        </button>
+        if (!item) return acao
+        return <Tooltip.Root>
+            <Tooltip.Trigger asChild>{acao}</Tooltip.Trigger>
+            <Tooltip.Portal><Tooltip.Content className="dica-discovery" align="end" sideOffset={6} collisionPadding={12}>
+                {dica}
+            </Tooltip.Content></Tooltip.Portal>
+        </Tooltip.Root>
+    }
+    function fechar(repetir=false) {
+        resultado.origem?.focus({preventScroll:true})
+        if (repetir) void solicitar(resultado.item,resultado.origem)
+        else informar(null)
+    }
     return {
-        botao:<>
-            <button className="outline discovery" type="button" aria-label={rotulo} title={dica || rotulo}
-                aria-disabled={!!dica} aria-busy={ocupado} aria-describedby={dica?descricao:undefined} onClick={solicitar}>
-                <FileText size={17}/><span>{rotulo}</span>
-            </button>
-            {dica && <span hidden id={descricao}>{dica}</span>}
-        </>,
+        botao,
+        descricao:motivo && <span hidden id={descricao}>{motivo}</span>,
         mensagem:texto && <div className="retorno-discovery" role={resultado.erro?'alert':'status'} aria-atomic="true">
-            <Icone size={18}/><span>{texto}</span>
-            {resultado.repetir && !motivo && <button onClick={solicitar}>Tentar novamente</button>}
-            <button title="Dispensar" aria-label="Dispensar" onClick={()=>informar(null)}><X size={16}/></button>
+            <Icone size={18}/><span>
+                {resultado.item && !resultado.sucesso && <strong>{resultado.item.nome} — </strong>}
+                {texto}{resultado.copia && <strong> {resultado.copia}</strong>}
+            </span>
+            <div className="comandos-discovery">
+                {resultado.markdown && <button type="button" className="outline sm-size" onClick={copiar}><Copy size={16}/>Copiar texto</button>}
+                {resultado.repetir && !motivo && <button type="button" className="sm-size" onClick={()=>fechar(true)}>Tentar novamente</button>}
+                <button type="button" className="ghost icon-size" title="Dispensar" aria-label="Dispensar" onClick={()=>fechar()}><X size={16}/></button>
+            </div>
         </div>
     }
 }

@@ -1,5 +1,7 @@
+import {createRoot} from 'react-dom/client'
+import { filtros } from './filtros';
 import { Component, useEffect, useRef, useState } from 'react';
-import { PanelLeft, Workflow, Users, LogOut, ChevronDown, Ellipsis, Download, X } from 'lucide-react';
+import { PanelLeft, Workflow, Users, CircleUserRound, LogOut, ChevronDown, Ellipsis, Download, X } from 'lucide-react';
 import { Dialog, DropdownMenu as Menu } from 'radix-ui';
 export const produto = document.title;
 export function Marca() {
@@ -26,19 +28,20 @@ export function Button({ v = 'default', size = 'default', ...props }) {
 }
 export function Badge({ v = 'default', children }) { return <span className={'badge ' + v}>{children}</span>; }
 export function Card({ titulo, descricao, children, rodape }) { return <section className="card"><header><h2>{titulo}</h2>{descricao && <p>{descricao}</p>}</header>{children && <div>{children}</div>}{rodape && <footer>{rodape}</footer>}</section>; }
-export function Modal({ titulo, children, fechar, origem }) { return <Dialog.Root open onOpenChange={fechar}><Dialog.Portal><Dialog.Overlay className="sombra"/><Dialog.Content onCloseAutoFocus={evento=>{
+export function Modal({ titulo, children, fechar, origem, mostrarFechar=true }) { return <Dialog.Root open onOpenChange={fechar}><Dialog.Portal><Dialog.Overlay className="sombra"/><Dialog.Content onCloseAutoFocus={evento=>{
     if (origem?.isConnected) {
         evento.preventDefault();
         origem.focus();
     }
-}} aria-describedby={undefined} className="modal"><Dialog.Title>{titulo}</Dialog.Title>{children}<Dialog.Close><X size={16} aria-hidden="true"/>Fechar</Dialog.Close></Dialog.Content></Dialog.Portal></Dialog.Root>; }
+}} aria-describedby={undefined} className="modal"><Dialog.Title>{titulo}</Dialog.Title>{children}{mostrarFechar&&<Dialog.Close><X size={16} aria-hidden="true"/>Fechar</Dialog.Close>}</Dialog.Content></Dialog.Portal></Dialog.Root>; }
 export function Opcoes({ titulo, itens }) {
     const origem = useRef(null);
     const exportar = titulo === 'Exportar';
     return <Menu.Root modal={false}><Menu.Trigger ref={origem} aria-label={titulo} className={exportar?'exportar default':''}>
         {titulo==='Ações'?<Ellipsis size={20} aria-hidden="true"/>:exportar?<><Download size={16}/><span>{titulo}</span><ChevronDown size={14}/></>:titulo}
     </Menu.Trigger><Menu.Portal><Menu.Content sideOffset={5} align="end" className="menu">{Object.entries(itens).map(([s, f]) => <Menu.Item key={s} onSelect={()=>f(origem.current)}>{s}</Menu.Item>)}</Menu.Content></Menu.Portal></Menu.Root>; }
-export function Sidebar({ editor, admin, sair }) {
+export function Sidebar({ editor, admin, sair, encerrar }) {
+    const conta = useRef(null)
     const [aberto, set] = useState(!editor && innerWidth >= 1024);
     useEffect(() => {
         const compacto = matchMedia('(max-width:1023px)');
@@ -49,13 +52,53 @@ export function Sidebar({ editor, admin, sair }) {
     const item = (texto, Icon, fn, ativo = false) => <button aria-label={texto} aria-current={ativo ? 'page' : undefined} onClick={fn}><Icon size={16}/><span>{texto}</span></button>;
     return <nav aria-label="Principal" className={aberto ? 'aberto' : ''}>
  <div className="identidade"><Marca/><span>{produto}</span></div>
- {item(aberto ? 'Recolher' : 'Expandir', PanelLeft, () => set(!aberto))}
- {item('Processos', Workflow, () => location.assign('/'), location.pathname != '/pessoas')}
+ {item('Processos', Workflow, () => location.assign(editor && filtros().size ? '/?' + filtros() : '/'), location.pathname != '/pessoas')}
  {admin && item('Participantes', Users, () => location.assign('/pessoas'), location.pathname === '/pessoas')}
- {sair && <div className="saida">{item('Sair', LogOut, sair)}</div>}</nav>;
+ <div className="saida">
+ {item(aberto ? 'Recolher' : 'Expandir', PanelLeft, () => set(!aberto))}
+ {sair && <Menu.Root modal={false}>
+    <Menu.Trigger ref={conta} aria-label="Conta"><CircleUserRound size={16}/><span>Conta</span></Menu.Trigger>
+    <Menu.Portal><Menu.Content className="menu" side="top" align="start" collisionPadding={8}>
+        <Menu.Item onSelect={()=>sair(conta.current)}><LogOut size={16}/>Sair</Menu.Item>
+        {encerrar && <Menu.Item onSelect={()=>encerrar(conta.current)}>Encerrar meu acesso</Menu.Item>}
+    </Menu.Content></Menu.Portal>
+ </Menu.Root>}</div></nav>;
 }
 export class Limite extends Component {
     state = { erro: false };
     static getDerivedStateFromError() { return { erro: true }; }
     render() { return this.state.erro ? <main role="alert">Não foi possível abrir a página. <a href="/">Voltar aos processos</a></main> : this.props.children; }
+}
+
+// Também atende chamadas assíncronas da fila de salvamento e da conta.
+export function dialogo(titulo, mensagem, acao, inicial, limite=150, alternativa='Cancelar', origem=document.activeElement) {
+    return new Promise(resolve=>{
+        const host=document.createElement('div')
+        document.body.append(host)
+        const root=createRoot(host)
+        function terminar(valor){
+            root.unmount()
+            host.remove()
+            resolve(valor)
+        }
+        root.render(<Modal mostrarFechar={false} titulo={titulo} origem={origem} fechar={()=>terminar(null)}>
+            <p>{mensagem}</p>
+            <form onSubmit={ev=>{
+                ev.preventDefault()
+                const campo=ev.currentTarget.elements.texto
+                if(campo&&(!campo.value.trim()||campo.value.length>limite)){
+                    campo.setAttribute('aria-invalid','true')
+                    ev.currentTarget.querySelector('[role=alert]').textContent='Informe de 1 a '+limite+' caracteres.'
+                    campo.focus()
+                    return
+                }
+                terminar(campo?campo.value.trim():true)
+            }}>
+                {inicial!==undefined&&<label>Texto (até {limite} caracteres)<textarea name="texto" defaultValue={inicial}/></label>}
+                <p role="alert"/>
+                {acao&&<Button v="outline" onClick={()=>terminar(false)}>{alternativa}</Button>}
+                <Button type="submit" v={acao&&inicial===undefined?'destructive':'default'}>{acao||'Entendi'}</Button>
+            </form>
+        </Modal>)
+    })
 }

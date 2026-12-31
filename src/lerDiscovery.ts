@@ -8,7 +8,10 @@ type Regra = { elemento: No, tipo: string, texto?: string, de?: No, para?: No }
 export const tipo = (n: No, classe: string) => !!n?.$instanceOf?.('bpmn:' + classe)
 const lista = (itens: No[] = []) => itens
 const distintos = (itens: No[]) => [...new Set(itens)]
-const texto = (s?: string) => s?.trim() || ''
+// A leitura e a escrita precisam concordar sobre campos compostos só de
+// controles invisíveis. A marcação Markdown é tratada apenas na escrita.
+export const textoPlano = (s?: string) => (s || '').replace(/[\r\n\t\u0085\u2028\u2029]+/g,' ')
+    .replace(/[\p{Cc}\p{Bidi_Control}\u200B\uFEFF]/gu,'').trim()
 function agrupar(usos: Uso[]) {
     const grupos = new Map<string,Uso[]>()
     for (const uso of usos) {
@@ -74,13 +77,14 @@ export async function lerDiscovery(xml: string) {
             usados.add(d)
             if (base) usados.add(base)
             return {elemento:n,origem:tipo(d,'DataStoreReference')?'Depósito de dados':'Objeto de dados',
-                valor:texto(d.name) || texto(base?.name) || d.id,dado:d}
+                valor:textoPlano(d.name) || textoPlano(base?.name) || d.id,dado:d}
         })
     }
     const atividades = ordem.filter(n=>tipo(n,'Activity')).map(n=>{
         const dados = lista(n.extensionElements?.values).find(x=>x.$type==='gp:Dados') || {}
         function propriedade(campo:string):Uso[] {
-            return texto(dados[campo]) ? [{elemento:n,origem:'Propriedade',valor:texto(dados[campo])}] : []
+            const valor=textoPlano(dados[campo])
+            return valor ? [{elemento:n,origem:'Propriedade',valor}] : []
         }
         return {elemento:n, ...locais.get(n)!, dados,
             sistemas:propriedade('sistema'),
@@ -100,8 +104,8 @@ export async function lerDiscovery(xml: string) {
         }
         for (const f of saidas.get(n) || []) {
             const origem = {elemento:f,de:n,para:f.targetRef}
-            if (texto(f.conditionExpression?.body)) regras.push({...origem,tipo:'Condição formal',texto:f.conditionExpression.body})
-            else if (texto(f.name)) regras.push({...origem,tipo:'Nome da saída',texto:f.name})
+            if (textoPlano(f.conditionExpression?.body)) regras.push({...origem,tipo:'Condição formal',texto:f.conditionExpression.body})
+            else if (textoPlano(f.name)) regras.push({...origem,tipo:'Nome da saída',texto:f.name})
             if (n.default===f) regras.push({...origem,tipo:'Saída padrão'})
         }
     }
@@ -113,6 +117,8 @@ export async function lerDiscovery(xml: string) {
         ...artefatos.filter(n=>!tipo(n,'TextAnnotation') && !(tipo(n,'Association') &&
             (tipo(n.sourceRef,'TextAnnotation') || tipo(n.targetRef,'TextAnnotation')))),
         ...todos.filter(n=>!tipo(n,'Activity') && !tipo(n,'SequenceFlow') && !usados.has(n) &&
+            !((tipo(n,'StartEvent') || tipo(n,'EndEvent')) && !n.eventDefinitions?.length && !n.eventDefinitionRef?.length) &&
+            !(tipo(n,'Gateway') && (n.gatewayDirection==='Converging' || fluxos.filter(f=>f.targetRef===n).length>1 && (saidas.get(n)?.length||0)<=1)) &&
             !decisoes.some(d=>d.elemento===n) && !regras.some(r=>r.elemento===n)),
         ...raizes.filter(n=>!tipo(n,'Process') && !tipo(n,'Collaboration') && !usados.has(n))
     ]

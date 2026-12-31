@@ -1,11 +1,15 @@
-import { useEffect, useState } from 'react';
+import Conversa from './Conversa';
+import { DropdownMenu as Menu } from 'radix-ui';
+import { filtros, atualizarFiltro } from './filtros';
+import { useEffect, useState, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { Button, Card, Sidebar, produto, Modal, Marca, DesenhoFluxo } from './ui';
-import { ArrowRight, LockKeyhole, Mail, ShieldCheck, Plus, Layers, UserRoundMinus, Users } from 'lucide-react';
+import { ArrowRight, LockKeyhole, Mail, ShieldCheck, Plus, Layers, ChevronDown } from 'lucide-react';
 import Editor from './Editor';
 import { consultarDiscovery } from './useDiscovery';
 import Lista, { Relatorio } from './Lista';
 import { inicio } from './bpmn';
+import {dialogo} from './ui';
 import { limpar, sairComAviso } from './salvar';
 const url = import.meta.env.VITE_SUPABASE_URL;
 const chavePublicavel = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -19,7 +23,7 @@ const rpc = async (fn, args) => {
         throw Error(error.message);
     return data;
 };
-const ir = id => location.assign('/processo/' + id);
+const ir = id => location.assign('/processo/' + id + (filtros().size ? '?' + filtros() : ''));
 const link = new URL(location.href);
 const parametros = new URLSearchParams(link.hash.slice(1));
 const token = parametros.get('convite');
@@ -84,7 +88,7 @@ function Entrada({ recuperar }) {
                 if (form.elements.password) form.elements.password.value = '';
                 avisar(modo === 'Recuperar senha'
                     ? 'Se houver uma conta para este e-mail, você receberá um link para redefinir a senha.'
-                    : 'Confira seu e-mail para continuar. Se já tiver conta, entre ou recupere a senha.');
+                    : 'Confira seu e-mail para continuar. Se a confirmação não chegar em alguns minutos, este endereço pode já ter uma conta em outra aplicação do ambiente. Escolha Entrar ou Recuperar senha.');
             }
         }
         catch {
@@ -106,16 +110,16 @@ function Entrada({ recuperar }) {
             {modo !== 'Nova senha' && <label>E-mail<span className="campo-icone"><Mail size={17}/><input name="email" type="email" placeholder="nome@empresa.com" autoComplete="email" readOnly={ocupado} required/></span></label>}
             {['Entrar', 'Cadastro', 'Nova senha'].includes(modo) && <label>Senha<span className="campo-icone"><LockKeyhole size={17}/><input key={modo} type="password" name="password" autoComplete={modo==='Entrar'?'current-password':'new-password'} readOnly={ocupado} aria-describedby="aviso-entrada" required/></span></label>}
             {modo === 'Nova senha' && <label className="ciencia"><input type="checkbox" disabled={ocupado} name="outras"/> Encerrar as outras sessões, inclusive nas demais aplicações</label>}
-            <p id="aviso-entrada" role="status">{msg}</p>
+            <p id="aviso-entrada" role="status" aria-live="polite" aria-atomic="true">{msg}</p>
             <Button type="submit" disabled={ocupado}>{modo}<ArrowRight size={17}/></Button>
         </form>
         <div className="alternar">{modo==='Entrar'?<>Ainda não tem conta? {trocar('Cadastro')}</>:trocar('Entrar')}</div>
-        <div className="links-acesso">{['Recuperar senha','Reenviar confirmação',...(modo!=='Entrar'?['Cadastro']:[])].filter(m=>m!==modo).map(trocar)}</div>
+        <div className="links-acesso">{['Recuperar senha','Reenviar confirmação',...(!['Entrar','Cadastro'].includes(modo)?['Cadastro']:[])].filter(m=>m!==modo).map(trocar)}</div>
         <p className="nota"><ShieldCheck size={18}/>O login é compartilhado com outras aplicações do ambiente. A mesma senha vale para todas elas.</p>
     </Card></Abertura>;
 }
 const papeis = <><option value="leitor">Leitor</option><option value="editor">Editor</option><option value="admin">Administrador</option></>;
-function Pessoas({ w }) {
+function Pessoas({ w, menu }) {
     const [enviando, ocupar] = useState(false);
     const pendentes = () => db.from('invitations').select('id,email,papel')
         .eq('workspace_id', w).is('cancelado_em', null).is('aceito_em', null);
@@ -162,22 +166,22 @@ function Pessoas({ w }) {
             avisar('Verifique o acesso e mantenha pelo menos um administrador.');
         }
     }
-    return <main className="pessoas"><h1>Participantes</h1><p role="status">{msg}</p>
+    return <main className="pessoas"><header className="titulo-lista"><h1>Participantes</h1>{menu}</header><p role="status">{msg}</p>
  <form className="convidar" onSubmit={async (ev) => {
             ev.preventDefault();
             const { e, p } = Object.fromEntries(new FormData(ev.target));
             await enviarConvite(e,p);
         }}><label>E-mail<input name="e" type="email" required/></label><label>Papel<select name="p">{papeis}</select></label><Button type="submit" disabled={enviando}>Convidar</Button></form>
- {lista.map(({ user_id: u, profiles, papel }) => <Card key={u} titulo={profiles?.nome}><label>Papel<select value={papel} onChange={ev => mudar('participante', { w, u, novo: ev.target.value })}>{papeis}</select></label><button onClick={() => confirm('Remover participante?') && mudar('participante', { w, u, novo: null })}>Remover</button></Card>)}
+ <ul aria-label="Participantes">{lista.map(({ user_id: u, profiles, papel }) => <li className="pessoa" key={u}><strong>{profiles?.nome}</strong><label>Papel<select value={papel} onChange={ev => mudar('participante', { w, u, novo: ev.target.value })}>{papeis}</select></label><button onClick={async ev => await dialogo('Remover participante?', 'A pessoa perderá o acesso a este espaço.', 'Remover',undefined,150,'Cancelar',ev.currentTarget) && mudar('participante', { w, u, novo: null })}>Remover</button></li>)}</ul>
  {convites.length>0 && <section><h2>Convites pendentes</h2>
  <p>Reenviar invalida o link anterior e mantém o papel escolhido.</p>
- {convites.map(c => <div className="bar" key={c.id}>
- <span>{c.email} · {c.papel==='admin'?'Administrador':c.papel==='editor'?'Editor':'Leitor'}</span>
+ <ul aria-label="Convites pendentes">{convites.map(c => <li className="pessoa" key={c.id}>
+ <span>{c.email}</span><span>{c.papel==='admin'?'Administrador':c.papel==='editor'?'Editor':'Leitor'}</span>
  <Button v="outline" disabled={enviando} aria-label={'Reenviar convite para '+c.email}
  onClick={() => enviarConvite(c.email,c.papel)}>Reenviar convite</Button>
  <Button v="link" disabled={enviando} aria-label={'Cancelar convite para '+c.email}
- onClick={() => confirm('Cancelar o convite para '+c.email+'?') && mudar('cancelar', { i: c.id })}>Cancelar convite</Button>
- </div>)}</section>}</main>;
+ onClick={async ev => await dialogo('Cancelar convite?', 'O convite para '+c.email+' perderá a validade.', 'Cancelar convite',undefined,150,'Manter convite',ev.currentTarget) && mudar('cancelar', { i: c.id })}>Cancelar convite</Button>
+ </li>)}</ul></section>}</main>;
 }
 function Original({registro}) {
     const [ocupado, ocupar] = useState(false);
@@ -213,7 +217,7 @@ function Original({registro}) {
     return <><Button v="outline" disabled={ocupado} onClick={baixar}>Baixar original</Button>
         <p role="status">{mensagem}</p></>;
 }
-function EncerrarAcesso({ uid, fechar }) {
+function EncerrarAcesso({ uid, origem, fechar }) {
     const [ocupado, ocupar] = useState(false);
     const [mensagem, avisar] = useState('');
     async function confirmar(ev) {
@@ -232,16 +236,16 @@ function EncerrarAcesso({ uid, fechar }) {
             if (error || !(data?.encerrado || data?.limpezaPendente))
                 return avisar('Não foi possível confirmar o encerramento. Atualize a página e confira seu acesso.');
             if (data.limpezaPendente)
-                alert('Acesso encerrado. Solicite ao administrador a limpeza dos arquivos restantes.');
+                await dialogo('Acesso encerrado','Acesso encerrado. Solicite ao administrador a limpeza dos arquivos restantes.');
             try {
                 localStorage.removeItem('ali-processos-espaco:' + uid);
                 localStorage.removeItem('ali-processos-guia:' + uid);
                 await limpar(uid + ':');
             } catch {
-                alert('Limpe os dados deste site para apagar as edições locais.');
+                await dialogo('Acesso encerrado','Limpe os dados deste site para apagar as edições locais.');
             }
             const saida = await db.auth.signOut({ scope: 'local' });
-            if (saida.error) alert('Acesso encerrado. Limpe os dados deste site para sair neste navegador.');
+            if (saida.error) await dialogo('Acesso encerrado','Acesso encerrado. Limpe os dados deste site para sair neste navegador.');
             location.assign('/');
         } catch {
             avisar('Não foi possível confirmar o encerramento. Atualize a página e confira seu acesso.');
@@ -249,7 +253,7 @@ function EncerrarAcesso({ uid, fechar }) {
             ocupar(false);
         }
     }
-    return <Modal titulo="Encerrar meu acesso" fechar={fechar}>
+    return <Modal origem={origem} titulo="Encerrar meu acesso" fechar={fechar}>
         <p>Seu e-mail e senha permanecem no login compartilhado. Para excluir o login completo, solicite a exclusão ao administrador do ambiente. As edições locais serão apagadas. Esta ação é definitiva. Espaços onde você é a única pessoa e seus processos serão excluídos. Promova outro administrador nos espaços compartilhados antes de continuar.</p>
         <form onSubmit={confirmar} aria-busy={ocupado}>
             <label>Confirme sua senha<input type="password" autoComplete="current-password" name="senha" readOnly={ocupado} required/></label>
@@ -264,12 +268,39 @@ function Espaco({ uid }) {
     const [conta, excluir] = useState(false), [motivo, falha] = useState('');
     const key = 'ali-processos-espaco:' + uid, w = atual?.workspace_id;
     const path = location.pathname, id = path.match(/^\/processo\/([a-f0-9-]+)$/)?.[1];
-    async function pagina(workspace, offset) {
-        const { data, error } = await db.from('processes').select('id,nome,revision,origem,alterado_em,profiles!processes_criado_por_fkey(nome)').eq('workspace_id', workspace).order('alterado_em', { ascending: false }).order('id').range(offset, offset + 50);
-        if (error)
-            throw error;
-        dados(old => [...old.slice(0, offset), ...data.slice(0,50).map(x => ({ ...x, autor: x.profiles?.nome }))]);
-        paginar(data.length > 50);
+    const [novo, abrir] = useState(false);
+    const [estado, indicar] = useState('carregando');
+    const [meus, selecionar] = useState(filtros().get('autor') === 'eu');
+    const consulta = useRef(0);
+    const origem = useRef(null);
+    async function pagina(workspace, offset, pessoal = meus) {
+        const numero = ++consulta.current;
+        if (!offset) {
+            dados([]);
+            paginar(false);
+            indicar('carregando');
+        }
+        try {
+            const query = db.from('processes').select('id,nome,revision,origem,alterado_em,profiles!processes_criado_por_fkey(nome)').eq('workspace_id', workspace);
+            if (pessoal) query.eq('criado_por', uid);
+            const { data, error } = await query.order('alterado_em', { ascending: false }).order('id').range(offset, offset + 50);
+            if (numero !== consulta.current) return;
+            if (error) throw error;
+            const totais=data.some(x=>x.origem==='conversa')?await rpc('conferencia',{w:workspace}):{}
+            if(numero!==consulta.current)return
+            dados(old => [...old.slice(0, offset), ...data.slice(0,50).map(x => ({ ...x, pendentes:totais[x.id]||0, autor: x.profiles?.nome }))]);
+            paginar(data.length > 50);
+            indicar('pronto');
+        } catch (erro) {
+            if (numero !== consulta.current) return;
+            if (offset) throw erro;
+            indicar('erro');
+        }
+    }
+    function filtrar(pessoal) {
+        atualizarFiltro('autor', pessoal ? 'eu' : '');
+        selecionar(pessoal);
+        return pagina(w, 0, pessoal);
     }
     async function carregar() {
         try {
@@ -306,7 +337,7 @@ function Espaco({ uid }) {
                 trocar(ativo);
                 localStorage.setItem(key, ativo.workspace_id);
                 if (path === '/')
-                    await pagina(ativo.workspace_id, 0);
+                    void pagina(ativo.workspace_id, 0);
             }
             avisar('');
         }
@@ -315,13 +346,13 @@ function Espaco({ uid }) {
         }
     }
     useEffect(() => { carregar(); }, []);
-    async function sair() {
+    async function sair(controle) {
         await sairComAviso(uid, async () => {
             const { error } = await db.auth.signOut({ scope: 'local' });
             if (error)
                 return avisar('Falha ao sair. Confira a conexão e tente novamente.');
             location.assign('/');
-        });
+        },controle);
     }
     async function acao(tipo, item, n) {
         const i = item?.id;
@@ -359,28 +390,44 @@ function Espaco({ uid }) {
             location.assign('/');
         } catch { falha('Não foi possível criar o espaço. Tente novamente.'); }
     }}><label>Nome do espaço<input required name="nome" placeholder="Ex. Operações"/></label><p role="alert">{motivo}</p><Button type="submit">Criar espaço<ArrowRight size={16}/></Button></form>;
-    const menu = <div className="seletor-espaco"><Layers size={19}/><label>Espaço atual<select title={atual?.workspaces.nome} value={w} onChange={ev => { localStorage.setItem(key, ev.target.value); location.reload(); }}>{todos.map(m => <option key={m.workspace_id} value={m.workspace_id}>{m.workspaces.nome}</option>)}</select></label>
-        <span className="papel"><Users size={15}/>{admin?'Administrador':leitor?'Leitor':'Editor'}</span>
-        {path==='/' && <details className="novo-espaco"><summary><Plus size={16}/>Novo espaço</summary>{criarEspaco}</details>}</div>;
-    const contaAtual = <footer className="rodape-conta"><Button v="ghost" onClick={() => {falha('');excluir(true)}}><UserRoundMinus size={16}/>Encerrar meu acesso</Button>
-        {conta && <EncerrarAcesso uid={uid} fechar={() => excluir(false)}/>}</footer>;
-    return <><Sidebar editor={!!id} admin={admin} sair={sair}/>
+    const papel = admin ? 'Administrador' : leitor ? 'Leitor' : 'Editor';
+    const [disponivel,habilitar]=useState(null);
+    useEffect(()=>{
+        if(w&&!leitor&&(path==='/'||path==='/conversa'))
+            db.functions.invoke('ali-processos-conversar',{body:{consulta:true,w}}).then(({data})=>habilitar(data?.disponivel===true)).catch(()=>habilitar(false))
+    },[w,leitor,path])
+    const menu = atual && <Menu.Root modal={false}>
+        <Menu.Trigger ref={origem} className="seletor-espaco outline" aria-label={`Espaço atual: ${atual.workspaces.nome} · ${papel}`}>
+            <Layers size={16}/><span title={atual.workspaces.nome}>{atual.workspaces.nome}</span> · {papel}<ChevronDown size={16}/>
+        </Menu.Trigger>
+        <Menu.Portal><Menu.Content className="menu espacos" align="end" sideOffset={6} collisionPadding={8}>
+            {todos.map(m => <Menu.Item key={m.workspace_id} aria-current={m.workspace_id===w} onSelect={()=>{
+                if (m.workspace_id===w) return;
+                localStorage.setItem(key, m.workspace_id);
+                location.assign('/');
+            }}>{m.workspaces.nome}</Menu.Item>)}
+            <Menu.Item onSelect={()=>{falha(''); abrir(true)}}><Plus size={16}/>Criar espaço</Menu.Item>
+        </Menu.Content></Menu.Portal>
+    </Menu.Root>;
+    return <><Sidebar editor={!!id} admin={admin} sair={sair} encerrar={path==='/' ? controle=>excluir(controle) : undefined}/>
+ {conta && <EncerrarAcesso origem={conta} uid={uid} fechar={() => excluir(false)}/>}
+ {novo && <Modal titulo="Criar espaço" origem={origem.current} fechar={()=>abrir(false)}>{criarEspaco}</Modal>}
  {msg ? <main role="status">{msg}{!msg.startsWith('Carregando') && <><button onClick={() => location.reload()}>Tentar novamente</button><a href="/" onClick={()=>sessionStorage.removeItem('ali-processos-convite')}>Voltar à lista</a></>}</main> :
-            path === '/' ? w ? <Lista lista={lista} leitor={leitor} espacos={menu} rodape={contaAtual} acao={acao} mais={mais ? () => pagina(w, lista.length) : null}/> :
+            path === '/' ? w ? <Lista conversa={disponivel} lista={lista} leitor={leitor} espacos={menu} estado={estado} meus={meus} filtrar={filtrar} acao={acao} consultar={i=>consultarDiscovery(db,i)} mais={mais ? () => pagina(w, lista.length) : null}/> :
                 <main className="primeiro-espaco"><section><DesenhoFluxo/><h1>Crie seu primeiro espaço</h1>
                     <p>Escolha um nome para reunir os processos da sua equipe. Você poderá desenhar, importar arquivos e convidar pessoas.</p>{criarEspaco}
-                </section>{contaAtual}</main> :
-                    path === '/pessoas' ? admin ? <div className="pagina-pessoas">{menu}<Pessoas w={w}/></div> : <main>É necessário ser Administrador. <a href="/">Voltar</a></main> :
-                        p ? <div className="editor"><details><summary>{atual.workspaces.nome} · Detalhes</summary>{original && <><Relatorio r={original.relatorio}/><Original registro={original}/></>}</details>
- <Editor processo={p} usuario={uid} consultar={()=>consultarDiscovery(db,p.id)} reentrar={async () => {
+                </section></main> :
+                    path==='/conversa'&&w&&!leitor?<Conversa db={db} rpc={rpc} w={w} disponivel={disponivel}/> : path === '/pessoas' ? admin ? <div className="pagina-pessoas"><Pessoas menu={menu} w={w}/></div> : <main>É necessário ser Administrador. <a href="/">Voltar</a></main> :
+                        p ? <div className="editor">{original && <details><summary>{atual.workspaces.nome} · Detalhes</summary><Relatorio r={original.relatorio}/><Original registro={original}/></details>}
+ <Editor rpc={rpc} processo={p} usuario={uid} consultar={()=>consultarDiscovery(db,p.id)} reentrar={async () => {
      // Preservar a fila desta conta até a recuperação. A saída voluntária limpa a fila.
      const {error} = await db.auth.signOut({scope:'local'});
      if (error) throw error;
  }} leitor={leitor} enviar={c => rpc('save_process', { i: id, x: c.xml, r: c.rev })} copiar={async (x) => {
      const novo = await rpc('duplicate_process', { i: id, x });
      return () => ir(novo);
- }} renomear={async (revision) => { const nome = prompt('Novo nome', p.nome); if (nome?.trim() && nome.length <= 150)
-                            await acao('Renomear', {...p,revision}, nome);else if(nome!==null)alert('Informe de 1 a 150 caracteres.'); }}/></div> :
+ }} renomear={async (revision,controle) => { const nome = await dialogo('Renomear processo','O novo nome aparecerá para toda a equipe.', 'Renomear',p.nome,150,'Cancelar',controle); if (nome)
+                            await acao('Renomear', {...p,revision}, nome); }}/></div> :
                             <main>Página inexistente. <a href="/">Voltar à lista</a></main>}
  </>;
 }
