@@ -3,11 +3,13 @@ import { DropdownMenu as Menu } from 'radix-ui';
 import { filtros, atualizarFiltro } from './filtros';
 import { useEffect, useState, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
-import { Button, Card, Sidebar, produto, Modal, Marca, DesenhoFluxo } from './ui';
+import { Button, Card, Carregando, Sidebar, produto, Modal, Marca, DesenhoFluxo } from './ui';
 import { ArrowRight, LockKeyhole, Mail, ShieldCheck, Plus, Layers, ChevronDown } from 'lucide-react';
 import Editor from './Editor';
 import { consultarDiscovery } from './useDiscovery';
-import Lista, { Relatorio } from './Lista';
+import Visao from './Visao'
+import Melhorias from './Melhorias'
+import Lista, { Tabela, Relatorio } from './Lista';
 import { inicio } from './bpmn';
 import {dialogo} from './ui';
 import { limpar, sairComAviso } from './salvar';
@@ -38,7 +40,7 @@ function Abertura({ children }) {
         <section className="hero">
             <Marca/>
             <h1>{produto}</h1>
-            <p>Desenhe, compartilhe e acompanhe os processos da sua equipe em BPMN.</p>
+            <p>Transforme conversas em processos claros, descubra o que melhorar e veja o resultado antes de mudar.</p>
             <DesenhoFluxo/>
         </section>
         <section className="acesso">{children}</section>
@@ -166,22 +168,24 @@ function Pessoas({ w, menu }) {
             avisar('Verifique o acesso e mantenha pelo menos um administrador.');
         }
     }
-    return <main className="pessoas"><header className="titulo-lista"><h1>Participantes</h1>{menu}</header><p role="status">{msg}</p>
+    const titulo=<header className="titulo-lista"><h1>Participantes</h1>{menu}</header>
+    if(msg.startsWith('Carregando'))return <main className="pessoas">{titulo}<Carregando/></main>
+    return <main className="pessoas">{titulo}<p role="status">{msg}{msg.startsWith('Falha ao consultar')&&<Button v="outline" onClick={()=>location.reload()}>Tentar novamente</Button>}</p>
  <form className="convidar" onSubmit={async (ev) => {
             ev.preventDefault();
             const { e, p } = Object.fromEntries(new FormData(ev.target));
             await enviarConvite(e,p);
         }}><label>E-mail<input name="e" type="email" required/></label><label>Papel<select name="p">{papeis}</select></label><Button type="submit" disabled={enviando}>Convidar</Button></form>
- <ul aria-label="Participantes">{lista.map(({ user_id: u, profiles, papel }) => <li className="pessoa" key={u}><strong>{profiles?.nome}</strong><label>Papel<select value={papel} onChange={ev => mudar('participante', { w, u, novo: ev.target.value })}>{papeis}</select></label><button onClick={async ev => await dialogo('Remover participante?', 'A pessoa perderá o acesso a este espaço.', 'Remover',undefined,150,'Cancelar',ev.currentTarget) && mudar('participante', { w, u, novo: null })}>Remover</button></li>)}</ul>
+ <Tabela classe="equipe" titulos={['Nome','Papel','Ações']}>{lista.map(({ user_id: u, profiles, papel }) => <tr className="pessoa" key={u}><td><strong>{profiles?.nome}</strong></td><td><select aria-label={'Papel de '+profiles?.nome} value={papel} onChange={ev => mudar('participante', { w, u, novo: ev.target.value })}>{papeis}</select></td><td><button onClick={async ev => await dialogo('Remover participante?', 'A pessoa perderá o acesso a este espaço.', 'Remover',undefined,150,'Cancelar',ev.currentTarget) && mudar('participante', { w, u, novo: null })}>Remover</button></td></tr>)}</Tabela>
  {convites.length>0 && <section><h2>Convites pendentes</h2>
  <p>Reenviar invalida o link anterior e mantém o papel escolhido.</p>
- <ul aria-label="Convites pendentes">{convites.map(c => <li className="pessoa" key={c.id}>
- <span>{c.email}</span><span>{c.papel==='admin'?'Administrador':c.papel==='editor'?'Editor':'Leitor'}</span>
+ <Tabela classe="equipe" titulos={['E-mail','Papel','Ações']}>{convites.map(c => <tr className="pessoa" key={c.id}>
+ <td>{c.email}</td><td>{c.papel==='admin'?'Administrador':c.papel==='editor'?'Editor':'Leitor'}</td><td>
  <Button v="outline" disabled={enviando} aria-label={'Reenviar convite para '+c.email}
  onClick={() => enviarConvite(c.email,c.papel)}>Reenviar convite</Button>
  <Button v="link" disabled={enviando} aria-label={'Cancelar convite para '+c.email}
  onClick={async ev => await dialogo('Cancelar convite?', 'O convite para '+c.email+' perderá a validade.', 'Cancelar convite',undefined,150,'Manter convite',ev.currentTarget) && mudar('cancelar', { i: c.id })}>Cancelar convite</Button>
- </li>)}</ul></section>}</main>;
+ </td></tr>)}</Tabela></section>}</main>;
 }
 function Original({registro}) {
     const [ocupado, ocupar] = useState(false);
@@ -267,12 +271,28 @@ function Espaco({ uid }) {
     const [todos, set] = useState([]), [atual, trocar] = useState(), [lista, dados] = useState([]), [mais, paginar] = useState(false), [p, processo] = useState(), [msg, avisar] = useState('Carregando…');
     const [conta, excluir] = useState(false), [motivo, falha] = useState('');
     const key = 'ali-processos-espaco:' + uid, w = atual?.workspace_id;
-    const path = location.pathname, id = path.match(/^\/processo\/([a-f0-9-]+)$/)?.[1];
+    const path = location.pathname, id = path.match(/^\/processo\/([a-f0-9-]+)(?:\/.*)?$/)?.[1];
     const [novo, abrir] = useState(false);
     const [estado, indicar] = useState('carregando');
     const [meus, selecionar] = useState(filtros().get('autor') === 'eu');
     const consulta = useRef(0);
     const origem = useRef(null);
+    const [situacoes,mapear]=useState({})
+    useEffect(()=>{
+        if(!w||id||path!=='/')return
+        let ativo=true,timer
+        mapear({})
+        async function atualizar(){
+            try{
+                const estados=await rpc('situacoes',{w})
+                if(!ativo)return
+                mapear(estados||{})
+                if(Object.values(estados).includes('Em análise'))timer=setTimeout(atualizar,5000)
+            }catch{if(ativo)timer=setTimeout(atualizar,5000)}
+        }
+        atualizar()
+        return ()=>{ativo=false;clearTimeout(timer)}
+    },[w,id])
     async function pagina(workspace, offset, pessoal = meus) {
         const numero = ++consulta.current;
         if (!offset) {
@@ -281,15 +301,18 @@ function Espaco({ uid }) {
             indicar('carregando');
         }
         try {
-            const query = db.from('processes').select('id,nome,revision,origem,alterado_em,profiles!processes_criado_por_fkey(nome)').eq('workspace_id', workspace);
+            const query = db.from('processes').select('id,nome,revision,origem,alterado_em,profiles!processes_criado_por_fkey(nome)').is('futuro_de',null).eq('workspace_id', workspace);
             if (pessoal) query.eq('criado_por', uid);
-            const { data, error } = await query.order('alterado_em', { ascending: false }).order('id').range(offset, offset + 50);
+            const bloco=filtros().get('bloco'),filtro=filtros().get('filtro')
+            const recorte=bloco&&filtro
+            const { data, error } = recorte?
+                {data:(await rpc('visao',{w:workspace,bloco,filtro,meus:pessoal})).itens}:await query.order('alterado_em', { ascending: false }).order('id').range(offset, offset + 50);
             if (numero !== consulta.current) return;
             if (error) throw error;
-            const totais=data.some(x=>x.origem==='conversa')?await rpc('conferencia',{w:workspace}):{}
+            const totais=data.length?await rpc('conferencia',{w:workspace}):{}
             if(numero!==consulta.current)return
-            dados(old => [...old.slice(0, offset), ...data.slice(0,50).map(x => ({ ...x, pendentes:totais[x.id]||0, autor: x.profiles?.nome }))]);
-            paginar(data.length > 50);
+            dados(old => [...old.slice(0, offset), ...data.slice(0,recorte?undefined:50).map(x => ({ ...x, propostas:totais.propostas?.[x.id], temFuturo:!!totais.futuros?.[x.id], melhorias:totais.melhorias?.[x.id]||0, pendentes:totais[x.id]||0, autor: x.profiles?.nome }))]);
+            paginar(!recorte&&data.length > 50);
             indicar('pronto');
         } catch (erro) {
             if (numero !== consulta.current) return;
@@ -327,7 +350,7 @@ function Espaco({ uid }) {
             set(data);
             if (id) {
                 const r = await db.from('processes').select('*,import_records(*)').eq('id', id).maybeSingle();
-                if (r.error || !r.data)
+                if (r.error || !r.data || r.data.futuro_de)
                     return avisar('Processo inexistente ou sem acesso. Volte à lista.');
                 processo(r.data);
                 ultimo = r.data.workspace_id;
@@ -396,7 +419,7 @@ function Espaco({ uid }) {
         if(w&&!leitor&&(path==='/'||path==='/conversa'))
             db.functions.invoke('ali-processos-conversar',{body:{consulta:true,w}}).then(({data})=>habilitar(data?.disponivel===true)).catch(()=>habilitar(false))
     },[w,leitor,path])
-    const menu = atual && <Menu.Root modal={false}>
+    const menuEspaco = gerir => atual && <Menu.Root modal={false}>
         <Menu.Trigger ref={origem} className="seletor-espaco outline" aria-label={`Espaço atual: ${atual.workspaces.nome} · ${papel}`}>
             <Layers size={16}/><span title={atual.workspaces.nome}>{atual.workspaces.nome}</span> · {papel}<ChevronDown size={16}/>
         </Menu.Trigger>
@@ -406,20 +429,25 @@ function Espaco({ uid }) {
                 localStorage.setItem(key, m.workspace_id);
                 location.assign('/');
             }}>{m.workspaces.nome}</Menu.Item>)}
+            {gerir&&<Menu.Item onSelect={()=>gerir(origem.current)}>Gerenciar áreas</Menu.Item>}
             <Menu.Item onSelect={()=>{falha(''); abrir(true)}}><Plus size={16}/>Criar espaço</Menu.Item>
         </Menu.Content></Menu.Portal>
     </Menu.Root>;
+    const menu=menuEspaco()
     return <><Sidebar editor={!!id} admin={admin} sair={sair} encerrar={path==='/' ? controle=>excluir(controle) : undefined}/>
  {conta && <EncerrarAcesso origem={conta} uid={uid} fechar={() => excluir(false)}/>}
  {novo && <Modal titulo="Criar espaço" origem={origem.current} fechar={()=>abrir(false)}>{criarEspaco}</Modal>}
- {msg ? <main role="status">{msg}{!msg.startsWith('Carregando') && <><button onClick={() => location.reload()}>Tentar novamente</button><a href="/" onClick={()=>sessionStorage.removeItem('ali-processos-convite')}>Voltar à lista</a></>}</main> :
-            path === '/' ? w ? <Lista conversa={disponivel} lista={lista} leitor={leitor} espacos={menu} estado={estado} meus={meus} filtrar={filtrar} acao={acao} consultar={i=>consultarDiscovery(db,i)} mais={mais ? () => pagina(w, lista.length) : null}/> :
+ {msg?.startsWith('Carregando')?<main><Carregando/></main>:msg ? <main role="status">{msg}<><button onClick={() => location.reload()}>Tentar novamente</button><a href="/" onClick={()=>sessionStorage.removeItem('ali-processos-convite')}>Voltar à lista</a></></main> :
+            path==='/visao-geral'&&w ? <Visao {...{w,rpc,admin,leitor,menu}}/> : path==='/melhorias'&&w ? <Melhorias {...{w,uid,rpc,leitor,menu}}/> : path === '/' ? w ? <Lista key={w} {...{db,rpc,w,admin}} conversa={disponivel} lista={lista.map(x=>({...x,situacao:situacoes[x.id]}))} leitor={leitor} espacos={menuEspaco} estado={estado} meus={meus} filtrar={filtrar} acao={acao} consultar={i=>consultarDiscovery(db,i)} mais={mais ? () => pagina(w, lista.length) : null}/> :
                 <main className="primeiro-espaco"><section><DesenhoFluxo/><h1>Crie seu primeiro espaço</h1>
                     <p>Escolha um nome para reunir os processos da sua equipe. Você poderá desenhar, importar arquivos e convidar pessoas.</p>{criarEspaco}
                 </section></main> :
                     path==='/conversa'&&w&&!leitor?<Conversa db={db} rpc={rpc} w={w} disponivel={disponivel}/> : path === '/pessoas' ? admin ? <div className="pagina-pessoas"><Pessoas menu={menu} w={w}/></div> : <main>É necessário ser Administrador. <a href="/">Voltar</a></main> :
                         p ? <div className="editor">{original && <details><summary>{atual.workspaces.nome} · Detalhes</summary><Relatorio r={original.relatorio}/><Original registro={original}/></details>}
- <Editor rpc={rpc} processo={p} usuario={uid} consultar={()=>consultarDiscovery(db,p.id)} reentrar={async () => {
+ <Editor espaco={atual.workspaces.nome} analisar={async (q,futuro,substituir)=>{
+    const {data,error}=await db.functions.invoke('ali-processos-analisar',{body:{p:p.id,q,futuro,substituir}})
+    return error?'falha':data.erro
+ }} rpc={rpc} processo={p} usuario={uid} consultar={()=>consultarDiscovery(db,p.id)} reentrar={async () => {
      // Preservar a fila desta conta até a recuperação. A saída voluntária limpa a fila.
      const {error} = await db.auth.signOut({scope:'local'});
      if (error) throw error;
@@ -481,7 +509,7 @@ export default function Nuvem() {
     if (!configurado)
         return <main><h1>{produto}</h1><p>O acesso ainda não está disponível. Peça ao administrador para concluir a configuração.</p></main>;
     if (user === undefined)
-        return <main>Carregando…</main>;
+        return <main><Carregando/></main>;
     const reset = user !== null && user === contaEmRecuperacao;
     return user && !reset ? <Acesso key={user} uid={user}/> : <Entrada key={String(reset)} recuperar={reset}/>;
 }

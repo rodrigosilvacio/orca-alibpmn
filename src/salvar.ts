@@ -50,7 +50,7 @@ export class Fila {
             }
             catch {
                 if (!this.parada)
-                    this.avisar('Sem proteção local. Exporte o .bpmn.');
+                    this.avisar('Sem proteção local. Mantenha a página aberta até salvar.');
             }
         });
         await this.escrita;
@@ -63,9 +63,11 @@ export class Fila {
         this.agendar(Math.min(2000, this.inicio + 15000 - Date.now()));
     }
     offline = () => { if (this.atual && !this.bloqueio)
-        this.avisar(this.protegida ? 'Sem conexão. Suas alterações estão guardadas neste dispositivo' : 'Sem conexão e sem proteção local. Exporte o .bpmn.'); };
+        this.avisar(this.protegida ? 'Sem conexão. Suas alterações estão guardadas neste dispositivo' : 'Sem conexão e sem proteção local. Reconecte-se antes de fechar a página.'); };
     agendar(ms: number) { clearTimeout(this.timer); this.timer = window.setTimeout(this.gravar, ms); }
-    gravar = async () => {
+    private envio?: Promise<void>;
+    gravar = () => this.envio ??= this.enviarAtual().finally(() => { this.envio = undefined; });
+    private async enviarAtual() {
         await this.escrita;
         const c = this.atual;
         if (!c || this.ocupada || this.parada || this.bloqueio)
@@ -82,7 +84,7 @@ export class Fila {
                 return;
             if (c === this.atual) {
                 this.atual = undefined;
-                this.avisar('Salvo às ' + new Date().toLocaleTimeString('pt-BR'));
+                this.avisar('Salvo às ' + new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}));
                 try {
                     await confirmar(this.chave, c);
                 }
@@ -101,7 +103,7 @@ export class Fila {
             if (e instanceof Error && e.message.startsWith('Sessão vencida.'))
                 this.avisar(this.bloqueio = e.message);
             else if (/conflito|acesso|encontrado/.test(msg))
-                this.avisar(this.bloqueio = msg.replace(/^Error: /, '') + '. Exporte o conteúdo local.');
+                this.avisar(this.bloqueio = msg.replace(/^Error: /, '') + '. Mantenha a página aberta para preservar a edição.');
             else if (!navigator.onLine)
                 this.offline();
             else if (++this.falhas < 3) {
@@ -109,7 +111,7 @@ export class Fila {
                 this.agendar(2000);
             }
             else
-                this.avisar('Não foi salvo. Tente novamente ou exporte o .bpmn.');
+                this.avisar('Não foi salvo. Tente novamente após verificar a conexão.');
         }
         finally {
             this.ocupada = false;

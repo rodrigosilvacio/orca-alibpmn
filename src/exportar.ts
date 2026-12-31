@@ -1,4 +1,4 @@
-export async function exportar(editor, nome: string, formato: string) {
+export async function exportar(editor, nome: string, formato: string, rotulo = '') {
     let dados;
     if (formato === 'svg') {
         const { svg } = await editor.saveSVG();
@@ -16,6 +16,17 @@ export async function exportar(editor, nome: string, formato: string) {
     }
     else
         dados = (await editor.saveXML({ format: true })).xml;
+    if (rotulo) {
+        const doc = new DOMParser().parseFromString(dados, 'application/xml');
+        const root = doc.documentElement;
+        if (formato === 'svg') {
+            const titulo = doc.createElementNS(root.namespaceURI, 'title');
+            titulo.textContent = rotulo;
+            root.prepend(titulo);
+        } else root.setAttribute('exporter', 'Ali · ' + rotulo);
+        dados = new XMLSerializer().serializeToString(doc);
+        nome = rotulo + '-' + nome;
+    }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([dados], { type: formato === 'svg' ? 'image/svg+xml' : 'application/xml' }));
     a.download = nome.replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').slice(0, 100) + '-' + new Date().toISOString().slice(0, 10) + '.' + formato;

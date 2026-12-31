@@ -1,4 +1,4 @@
-import { motor, validar } from './bpmn';
+import { motor, validar } from './bpmn.ts';
 
 // Os objetos do moddle preservam as referências de origem, inclusive entre processos.
 type No = any
@@ -136,7 +136,7 @@ export async function lerDiscovery(xml: string) {
         }
     }
     contar(def,def)
-    return {processos,colaboracoes,pools,mensagens,raias,atividades,decisoes,regras,notas,outros,extensoes,fluxos,
+    return {portas:ordem.filter(n=>tipo(n,'Gateway')).map(elemento=>({elemento,...locais.get(elemento)!})),processos,colaboracoes,pools,mensagens,raias,atividades,decisoes,regras,notas,outros,extensoes,fluxos,
         sistemas:agrupar(atividades.flatMap(a=>a.sistemas)),
         entradas:agrupar(atividades.flatMap(a=>a.entradas)),saidas:agrupar(atividades.flatMap(a=>a.saidas)),
         problemas:validar(def).filter(p=>!p.aviso)}

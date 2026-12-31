@@ -2,7 +2,7 @@
 export function filtros() {
     const origem = new URLSearchParams(location.search);
     const params = new URLSearchParams();
-    for (const nome of ['autor', 'busca']) {
+    for (const nome of ['autor', 'busca', 'area', 'dono', 'agrupar', 'bloco', 'filtro']) {
         if (origem.get(nome)) params.set(nome, origem.get(nome));
     }
     return params;

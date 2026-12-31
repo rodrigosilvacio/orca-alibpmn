@@ -15,11 +15,11 @@ const mensagens = {
 
 export async function consultarDiscovery(db,id) {
     const {data,error,status} = await db.from('processes')
-        .select('id,nome,bpmn_xml,revision,alterado_em,origem,workspace_id').eq('id',id).maybeSingle().retry(false)
+        .select('id,nome,bpmn_xml,revision,alterado_em,origem,futuro_de,workspace_id').eq('id',id).maybeSingle().retry(false)
     if (status===401) throw Error('sessao')
-    if (status===403) return null
+    if (data?.futuro_de || status===403) return null
     if (error || (data && data.id!==id)) throw Error('falha')
-    if(data?.origem==='conversa'){
+    if(data?.workspace_id){
         const r=await db.rpc('conferencia',{w:data.workspace_id,p:id})
         if(r.error)throw Error('falha')
         data.conferencia=r.data
@@ -27,7 +27,7 @@ export async function consultarDiscovery(db,id) {
     return data
 }
 
-function baixar({arquivo,texto}) {
+export function baixar({arquivo,texto}) {
     const a=document.createElement('a')
     a.download=arquivo
     a.href=URL.createObjectURL(new Blob([texto],{type:'text/markdown;charset=utf-8'}))
@@ -63,7 +63,8 @@ export function useDiscovery(consultar,pendente,revisao) {
     async function solicitar(item,origem) {
         const id=item?.id
         if (tratando.current.has(id)) return
-        const mostrar=retorno=>informar({item,origem,...retorno})
+        const lista=item&&origem?.closest('main.processos')
+        const mostrar=retorno=>informar({item,origem,posicao:lista?.scrollTop,...retorno})
         const motivo=impedimento()
         if (motivo) return mostrar({motivo})
         emAndamento(id,true)
@@ -80,7 +81,8 @@ export function useDiscovery(consultar,pendente,revisao) {
             if (!gerado) return mostrar({erro:mensagens.vazio})
             baixar(gerado)
             const q=gerado.perguntas
-            const aviso=processo.revision>anterior?' O arquivo usa a revisão '+processo.revision+', mais nova que a da tela. Recarregue para vê-la.':''
+            const novas=processo.conferencia?.sugestoes?.filter(s=>s.situacao==='nova').length
+            const aviso=(novas?' Sugestões sem decisão fora do arquivo: '+novas+'.':'')+(processo.revision>anterior?' O arquivo usa a revisão '+processo.revision+', mais nova que a da tela. Recarregue para vê-la.':'')
             mostrar({markdown:gerado.texto,sucesso:'Discovery gerado: '+gerado.arquivo+'. '+q+(q===1?' pergunta':' perguntas')+' em aberto. Confira dados pessoais antes de compartilhar.'+aviso})
         } catch (ex) {
             if (ativo.current) mostrar({erro:ex.message==='sessao'?mensagens.sessao:mensagens.falha,repetir:true})
@@ -102,11 +104,11 @@ export function useDiscovery(consultar,pendente,revisao) {
     const motivo=impedimento()
     const texto=resultado && (resultado.erro || resultado.sucesso || (resultado.motivo && motivo))
     const Icone=resultado?.erro?TriangleAlert:resultado?.sucesso?CircleCheck:Info
-    function botao(item) {
+    function botao(item,secundario=false) {
         const ocupado=ocupados.has(item?.id)
         const rotulo=ocupado?'Gerando…':'Gerar Discovery'
         const dica=ocupado?rotulo:motivo || 'Gerar Discovery — resumo do processo e das dúvidas em aberto.'
-        const acao=<button className={item?'ghost icon-size discovery':'outline discovery'} type="button"
+        const acao=<button className={item?'ghost icon-size discovery':secundario?'outline discovery':'default discovery'} type="button"
             aria-label={item?(ocupado?'Gerando Discovery de ':'Gerar Discovery de ')+item.nome:rotulo}
             title={item?undefined:dica} aria-disabled={ocupado || !!motivo} aria-busy={ocupado}
             aria-describedby={motivo?descricao:undefined} onClick={ev=>solicitar(item,ev.currentTarget)}>
@@ -122,6 +124,9 @@ export function useDiscovery(consultar,pendente,revisao) {
     }
     function fechar(repetir=false) {
         resultado.origem?.focus({preventScroll:true})
+        // O navegador pode rolar o aviso fixo ao focar Copiar ou Dispensar.
+        const lista=resultado.origem?.closest('main.processos')
+        if(lista&&resultado.posicao!=null)lista.scrollTop=resultado.posicao
         if (repetir) void solicitar(resultado.item,resultado.origem)
         else informar(null)
     }
@@ -131,7 +136,7 @@ export function useDiscovery(consultar,pendente,revisao) {
         mensagem:texto && <div className="retorno-discovery" role={resultado.erro?'alert':'status'} aria-atomic="true">
             <Icone size={18}/><span>
                 {resultado.item && !resultado.sucesso && <strong>{resultado.item.nome} — </strong>}
-                {texto}{resultado.copia && <strong> {resultado.copia}</strong>}
+                {texto}{resultado.sucesso&&" Leve o texto ao OpenSpec para planejar a implementação."}{resultado.copia && <strong> {resultado.copia}</strong>}
             </span>
             <div className="comandos-discovery">
                 {resultado.markdown && <button type="button" className="outline sm-size" onClick={copiar}><Copy size={16}/>Copiar texto</button>}

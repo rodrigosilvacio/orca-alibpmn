@@ -1,3 +1,7 @@
+import {resumoMeta} from './resultados'
+import {lerRiscos} from './bpmn'
+import {desatualizada,medidas,resumo} from './resumoSimulacao'
+import {comparar,etapasDoModelo} from './mudancas'
 import { lerDiscovery, textoPlano, type ModeloDiscovery } from './lerDiscovery'
 
 const tem = (valor?: string) => !!textoPlano(valor)
@@ -62,6 +66,7 @@ function atividade(a:Atividade, sistemas:ModeloDiscovery['sistemas']) {
         contexto+'.', documentacao && 'Descrição — '+documentacao+'.',
         a.entradas.length && 'Entradas — '+usos(a.entradas)+'.',
         a.saidas.length && 'Saídas — '+usos(a.saidas)+'.',
+        tem(d.espera) && 'Tempo de espera — '+dado(d.espera.replace(/^PT(.*)M$/, '$1 minutos'))+'.',
         tem(d.tempo) && 'Tempo — '+(tempo ? dado(tempo[1])+(tempo[1]==='1'?' minuto':' minutos') : dado(d.tempo))+'.'
     ]
     return detalhes.filter(Boolean).join(' ')
@@ -84,28 +89,27 @@ function complementos(m:ModeloDiscovery) {
     ].filter(Boolean)
 }
 
-function riscos(a:Atividade) {
-    const d=a.dados
-    const itens=[
-        tem(d.riscos) && 'risco '+dado(d.riscos),
-        tem(d.nivel) && 'nível de risco '+dado(d.nivel),
-        tem(d.controles) && 'controle '+dado(d.controles)+codigo(a.elemento,true)
-    ].filter(Boolean)
-    return itens.length ? nomeAtividade(a.elemento)+' — '+itens.join(', ')+'.' : ''
+function riscos(a:Atividade,req=true) {
+    return lerRiscos(a.dados).map(r=>{
+        const itens=[tem(r.descricao)&&'risco '+dado(r.descricao),r.nivel!=='Sem avaliação'&&'nível de risco '+dado(r.nivel.toLowerCase()),
+            tem(r.controle)&&'controle '+dado(r.controle)+(req?codigo(a.elemento,true):''),
+            tem(r.norma)&&'norma '+dado(r.norma)+' (citação da equipe, não é um parecer)'].filter(Boolean)
+        return itens.length?nomeAtividade(a.elemento)+' — '+itens.join(', ')+'.':''
+    }).filter(Boolean).join(' ')
 }
 
 const semCondicao = (d:Decisao,f)=>!d.paralela && d.saidas.length>1 && d.elemento.default!==f &&
     !tem(f.name) && !tem(f.conditionExpression?.body)
 const tipoDecisao = (d:Decisao) => d.paralela?'Divisão paralela':'Decisão'
-function decisao(d:Decisao) {
+function decisao(d:Decisao,req=true) {
     const destinos=d.saidas.map(f=>{
         const dados = [f===d.elemento.default && 'Saída padrão',
             tem(f.name) && 'Nome da saída '+dado(f.name),
             tem(f.conditionExpression?.body) && 'Condição formal '+dado(f.conditionExpression.body),
             semCondicao(d,f) && 'Condição não informada'].filter(Boolean)
-        return (dados.join(', ') || 'Saída '+dado(f.id))+' leva a '+referencia(f.targetRef)+'.'+(dados.length && !semCondicao(d,f)?codigo(f):'')
+        return (dados.join(', ') || 'Saída '+dado(f.id))+' leva a '+referencia(f.targetRef)+'.'+(req && dados.length && !semCondicao(d,f)?codigo(f):'')
     })
-    return [tipoDecisao(d)+' '+referencia(d.elemento)+'.'+codigo(d.elemento), ...destinos].join(' ')
+    return [tipoDecisao(d)+' '+referencia(d.elemento)+'.'+(req?codigo(d.elemento):''), ...destinos].join(' ')
 }
 function regra(r:Regra) {
     const caminho = r.de ? ' de '+referencia(r.de)+' para '+referencia(r.para) : ''
@@ -157,10 +161,9 @@ function perguntas(m:ModeloDiscovery,temDescricao:boolean,notas:any[]=[]) {
     lacuna('sistemas',a=>!a.sistemas.length)
     lacuna('entradas',a=>!a.entradas.length)
     lacuna('saídas',a=>!a.saidas.length)
-    lacuna('riscos',a=>!tem(a.dados.riscos))
-    const semControle=atividades.filter(a=>tem(a.dados.riscos) && !tem(a.dados.controles))
-        .map(a=>identificar(a)+' — '+dado(a.dados.riscos))
-    lacuna('controles',a=>!tem(a.dados.controles),
+    lacuna('riscos',a=>!lerRiscos(a.dados).some(r=>tem(r.descricao)))
+    const semControle=atividades.flatMap(a=>lerRiscos(a.dados).filter(r=>tem(r.descricao)&&!tem(r.controle)).map(r=>identificar(a)+' — '+dado(r.descricao)))
+    lacuna('controles',a=>!lerRiscos(a.dados).length||lerRiscos(a.dados).some(r=>!tem(r.controle)),
         semControle.length?' Riscos sem controle em '+semControle.join(', ')+'.':'')
     const lista=new Intl.ListFormat('pt-BR')
     for (const [onde,{campos,detalhe}] of grupos) {
@@ -191,7 +194,7 @@ function dataBr(iso:string) {
 
 const numerar = (item:string,i:number) => (i+1)+'. '+item
 const marcador = (item:string) => '- '+item
-export type ProcessoSalvo = { conferencia?:{fontes:any[],notas:any[]}, id:string, nome:string, bpmn_xml:string, revision:number, alterado_em:string }
+export type ProcessoSalvo = { origem?:string, conferencia?:{metas?:any[],simulacao?:any,futuro?:{bpmn_xml:string},mudancas?:any[],sugestoes?:any[],fontes:any[],notas:any[]}, id:string, nome:string, bpmn_xml:string, revision:number, alterado_em:string }
 export async function gerarDiscovery(p:ProcessoSalvo, data:string) {
     const m=await lerDiscovery(p.bpmn_xml)
     if (!m.atividades.length) return null
@@ -221,12 +224,13 @@ export async function gerarDiscovery(p:ProcessoSalvo, data:string) {
     }
     secao('Contexto',[
         'Revisão '+p.revision+', alterada em '+dataBr(p.alterado_em)+'. Arquivo gerado em '+dataBr(data)+'.',
-        ...(p.conferencia?['Origem: Conversa · '+fontes.filter(f=>!f.conferido_em).length+' a conferir.']:[]),
+        ...(p.conferencia&&p.origem!=='manual'&&(p.origem==='conversa'||p.conferencia.fontes.length)?['Origem: Conversa · '+fontes.filter(f=>!f.conferido_em).length+' a conferir.']:[]),
         ...descricoes
     ])
+    const futuro=p.conferencia?.futuro
     const extras=complementos(m)
     secao('Como funciona hoje',[
-        ...m.atividades.map(a=>atividade(a,m.sistemas)+marca(a.elemento)+codigo(a.elemento)).map(numerar),
+        ...m.atividades.map(a=>atividade(a,m.sistemas)+marca(a.elemento)+(futuro?'':codigo(a.elemento))).map(numerar),
         ...(extras.length?['',...extras.map(marcador)]:[])
     ])
     // As regras de cada decisão já aparecem junto dos respectivos destinos.
@@ -239,10 +243,44 @@ export async function gerarDiscovery(p:ProcessoSalvo, data:string) {
         porOrigem.set(r.elemento,textos)
     }
     secao('Decisões e regras',[
-        ...m.decisoes.map(d=>decisao(d)+marca(d.elemento)),...[...porOrigem].map(([n,textos])=>textos.join('. ')+codigo(n))
+        ...m.decisoes.map(d=>decisao(d,!futuro)+marca(d.elemento)),...[...porOrigem].map(([n,textos])=>textos.join('. ')+(futuro?'':codigo(n)))
     ].map(marcador))
-    secao('Riscos e controles',m.atividades.map(riscos).filter(Boolean).map(marcador))
+    secao('Riscos e controles',m.atividades.map(a=>riscos(a,!futuro)).filter(Boolean).map(marcador))
+    if(futuro){
+        const novo=await lerDiscovery(futuro.bpmn_xml)
+        const lista=comparar(etapasDoModelo(m),etapasDoModelo(novo),p.conferencia?.mudancas)
+        const pendentes=new Set(lista.filter(c=>c.pendente).map(c=>c.id))
+        secao('Como deve funcionar',[
+            ...novo.atividades.map(a=>atividade(a,novo.sistemas)+(pendentes.has(a.elemento.id)?' · A conferir':codigo(a.elemento))).map(numerar),
+            ...novo.decisoes.map(d=>marcador(decisao(d,!pendentes.has(d.elemento.id)))),
+            ...novo.atividades.map(a=>riscos(a,!pendentes.has(a.elemento.id))).filter(Boolean).map(marcador)
+        ])
+        secao('O que deve mudar',lista.length?lista.map(c=>{
+            const motivos=(p.conferencia?.sugestoes||[]).filter(s=>c.sugestoes.includes(s.id)).map(s=>dado(s.ajuste||s.original))
+            const texto=[c.tipo+' · '+dado(c.texto),...motivos].join(' — ')
+            if(c.pendente)questoes.push('Confirmar esta mudança? '+texto)
+            return marcador((c.pendente?'A conferir · ':'')+texto)
+        }):['O futuro é igual ao processo de hoje.'])
+    }
+    secao('Mudanças desejadas',(p.conferencia?.sugestoes??[]).filter(s=>s.situacao==='aceita').map(s=>marcador(
+        dado(s.ajuste||s.original)+' — '+dado(s.problema)+' · '+dado(s.dados.caminho||'Mudança no processo')+
+        ' · sugerida pela IA e aceita por uma pessoa'+(s.revision!==p.revision?' · revisão anterior '+s.revision:''))))
     secao('Problemas e ideias',notas.filter(n=>n.tipo!=='pergunta').map(n=>marcador((n.tipo==='problema'?'Problema':'Ideia')+' — '+dado(n.texto))))
+    secao('Metas',(p.conferencia?.metas||[]).map(m=>marcador(dado(resumoMeta(m)))))
+    const sim=p.conferencia?.simulacao
+    if(sim){
+        const r=sim.resultado
+        if(desatualizada(sim,p,futuro)){
+            secao('Ganho estimado',['Estimativa desatualizada. Abra Simulação para atualizar.'])
+            questoes.push('Qual é o ganho com a versão atual do processo?')
+        }else if(Array.isArray(r?.resultados)&&r.resultados.length&&Array.isArray(r.linhas)&&Array.isArray(r.pendentes)){
+            secao('Ganho estimado',[
+                (r.pendentes.length?'Estimativa parcial. ':'Estimativa. ')+dado(resumo(r.resultados,r.horas)),
+                ...medidas(r.resultados,r.horas).map(l=>marcador(dado(l.nome+' — Hoje: '+l.hoje+(l.futuro?' · Futuro: '+l.futuro+' · '+l.delta:'')))),
+                'Premissas (21 dias úteis por mês)',...r.linhas.map(x=>marcador(dado(String(x))))])
+            questoes.push(...r.pendentes.map(x=>dado(String(x))))
+        }
+    }
     secao('O que ainda não sabemos',questoes.map(numerar))
     secao('Próximo passo',[
         'Use openspec-explore com este arquivo. Converse comigo sobre as perguntas em aberto, uma por vez, antes de sugerir uma solução. Só use openspec-propose depois de definirmos o escopo.'
